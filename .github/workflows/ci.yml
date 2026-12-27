@@ -1,0 +1,43 @@
+name: CLI checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 6 * * 1'
+
+permissions:
+  contents: read
+
+env:
+  GOWORK: 'off'
+  GOTOOLCHAIN: local
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Verify modules, lint, run race tests and scan for vulnerabilities and secrets
+        run: make check
+      - name: Unit tests and coverage thresholds
+        run: make coverage
+      - name: Test encrypted backup and recovery across CLI sessions
+        run: make demo
+      - name: Test the installed bundle
+        run: make test-install
+      - name: Rebuild release assets and report SHA-256 checksums
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          make release
+          cat dist/release/SHA256SUMS
+          sed 's/^/    /' dist/release/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - if: github.event_name == 'schedule'
+        run: make fuzz FUZZTIME=1m

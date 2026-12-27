@@ -1,0 +1,3 @@
+interface:
+  display_name: "blobhound"
+  short_description: "Set up encrypted storage and save or find files"

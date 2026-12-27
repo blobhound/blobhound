@@ -1,0 +1,7 @@
+/blobhound
+/dist/
+/blobhound-data/
+*.test
+.env
+*.age
+/identity
