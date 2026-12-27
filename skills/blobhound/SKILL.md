@@ -21,13 +21,13 @@ An `OS keyring access denied` error (or `cannot unlock identity using OS keyring
 "$HOME/.local/share/blobhound/scripts/blobhound" list --limit 1 >/dev/null && echo OK
 ```
 
-`OK` or a verification request means the keys work there. If the agent cannot get permission, give the user the requested command for that terminal. Only suggest unlocking a keyring when it is locked. Never replace an existing identity to fix an access error.
+`OK` or a verification request means the keys work there. If the agent cannot get permission, give the user the requested command for that terminal. Only suggest unlocking a keyring when it is locked. Never replace an existing identity to fix an access error. Link to [Sandboxes and keyrings](https://blobhound.ai/guide#keyring-access) for agent-specific steps and Linux desktop checks.
 
 **The latest hosted version has no time limit.** Saving an update starts a 14-day clock for the version it replaces. Each download of an older version restarts that version’s clock. Listing, searching, inspecting, browsing history and local edits do not renew it. Keep users informed when an older copy may expire. During alpha, file access and recovery cannot be guaranteed. Personal buckets use their own retention rules and provider charges. Keep independent copies of important files. Both storage options accept up to **16 MiB per file**. Free cloud storage from blobhound includes **5 GiB total per user**, including all retained versions. Use `"$bh" limits` to show these sizes. If the service reports HTTP 429, tell the user to try again later and stop. Do not retry in a loop, change identities or switch networks to bypass limits. A missing or expired file cannot be recovered with a key backup.
 
 ## Set up blobhound storage
 
-For a walkthrough, give the user the applicable commands for their own terminal. For a file request, try the requested operation first and resume setup at the step indicated by the error. Never ask for keys, passphrases, credentials, email addresses or verification codes in chat.
+For a walkthrough, give the user the applicable commands for their own terminal and link to the [blobhound guide](https://blobhound.ai/guide). For a file request, try the requested operation first and resume setup at the step indicated by the error. Never ask for keys, passphrases, credentials, email addresses or verification codes in chat.
 
 ### 1. Check the installation and storage choice
 

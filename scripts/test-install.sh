@@ -45,6 +45,7 @@ command_path='~/.local/share/blobhound/scripts/blobhound'
 if grep -Eq $'\033|Skill link|Skill and helper|Run init now' "$work/installed"; then exit 1; fi
 grep -Fq 'Skill and CLI installed' "$work/installed"
 grep -q 'S3-compatible bucket' "$work/installed"
+grep -Fq 'https://blobhound.ai/guide#s3' "$work/installed"
 grep -Fxq "      $command_path init" "$work/installed"
 grep -Fxq "      $command_path recover < blobhound-backup.age" "$work/installed"
 grep -Fxq "      $command_path verify" "$work/installed"
@@ -128,6 +129,7 @@ SH
         export DBUS_SESSION_BUS_ADDRESS="unix:path=$work/no-bus"
         printf 'y\n' | run_install > log
         grep -q 'OS keyring unavailable.*D-Bus' log
+        grep -Fq 'https://blobhound.ai/guide#keyring-access' log
         grep -Fq "BLOBHOUND_IDENTITY_MODE=file $command_path init" log
         [[ ! -e $XDG_CONFIG_HOME/blobhound/identity ]]
     fi

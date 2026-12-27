@@ -44,7 +44,7 @@ On **macOS or Linux**, run this command in your terminal. One install covers all
 curl -fsSL https://blobhound.ai/install.sh | bash
 ```
 
-[View the installer](https://blobhound.ai/install.sh)
+[View the installer](https://blobhound.ai/install.sh) · [Read the blobhound guide](https://blobhound.ai/guide)
 
 ### Create or restore your keys
 
@@ -60,6 +60,8 @@ curl -fsSL https://blobhound.ai/install.sh | bash
 
 <details>
 <summary><strong>What if my agent can’t access my OS keyring?</strong></summary>
+
+[See the sandbox and keyring guide](https://blobhound.ai/guide#keyring-access) for Codex, Pi, Claude Code and Linux desktop troubleshooting.
 
 **Already have keys?** Try this in your desktop terminal, outside the agent. It checks storage access without uploading anything or showing file details.
 

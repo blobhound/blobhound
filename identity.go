@@ -21,6 +21,15 @@ import (
 
 const service = "blobhound-alpha"
 const keyringPrefix = "blobhound-keyring-v1:"
+const guideURL = "https://blobhound.ai/guide"
+
+func keyringError(err error) error {
+	message := keyringMessage(err)
+	if errors.Is(err, keyring.ErrNotFound) {
+		message = "identity entry missing from this OS keyring. Check the original account and keyring or restore your encrypted backup to a new path"
+	}
+	return errors.New(message + ". See " + guideURL + "#keyring-access")
+}
 
 func identityPath() (string, error) {
 	if path := os.Getenv("BLOBHOUND_IDENTITY"); path != "" {
@@ -109,7 +118,7 @@ func loadIdentity(ctx context.Context) (*vault.Identity, error) {
 	}
 	data, err := privateFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, errors.New("no identity, run blobhound init or recover")
+		return nil, errors.New("no identity, run blobhound init or recover. See " + guideURL + "#keys")
 	}
 	if err != nil {
 		return nil, err
@@ -117,9 +126,6 @@ func loadIdentity(ctx context.Context) (*vault.Identity, error) {
 	defer clear(data)
 	if slot, ok := strings.CutPrefix(string(data), keyringPrefix); ok && api.ValidID(slot) {
 		s, err := keyring.Get(service, slot)
-		if errors.Is(err, keyring.ErrNotFound) {
-			return nil, errors.New("identity entry missing from this OS keyring. Check the original account and keyring or restore your encrypted backup to a new path")
-		}
 		if err != nil {
 			return nil, keyringError(err)
 		}

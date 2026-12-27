@@ -200,10 +200,11 @@ else
     printf '      For 5 GiB of free cloud storage, verify your email once.\n'
     printf '      %s%s verify%s\n' "$accent" "$command_path" "$reset"
     printf '      Or bring your own S3-compatible bucket. No email needed.\n'
-    printf '      https://github.com/blobhound/blobhound#use-your-own-bucket\n'
+    printf '      https://blobhound.ai/guide#s3\n'
 fi
 printf '\n  🐾  %s3. Restart your agent%s\n' "$bold" "$reset"
 printf '      Try “List my files in blobhound.”\n'
+printf '      Setup and troubleshooting at https://blobhound.ai/guide\n'
 printf '\n  ⚠️  The latest hosted version has no time limit. Older versions expire\n'
 printf '      14 days after replacement or their last download, whichever is later.\n'
 printf '      We can’t guarantee file access or recovery. Keep a separate copy.\n\n'

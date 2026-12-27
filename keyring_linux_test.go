@@ -48,6 +48,9 @@ func TestKeyringDiagnostics(t *testing.T) {
 			t.Fatal("unexpected upload")
 		}
 		got := diagnostic(err)
+		if !strings.HasSuffix(got, "https://blobhound.ai/guide#keyring-access") {
+			t.Errorf("missing keyring guide in %q", got)
+		}
 		if !strings.Contains(got, tc.want) || strings.Contains(got, slot) || strings.Contains(got, "private") {
 			t.Errorf("expected redacted %q error, got %q", tc.want, got)
 		}

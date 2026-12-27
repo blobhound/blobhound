@@ -71,7 +71,7 @@ func TestIdentityErrors(t *testing.T) {
 	path := filepath.Join(dir, "id")
 	t.Setenv("BLOBHOUND_IDENTITY", path)
 	t.Setenv("BLOBHOUND_PASSPHRASE_FILE", filepath.Join(dir, "missing"))
-	if err := run(t.Context(), []string{"list"}); err == nil || !strings.Contains(err.Error(), "no identity") {
+	if err := run(t.Context(), []string{"list"}); err == nil || !strings.Contains(err.Error(), "no identity") || !strings.HasSuffix(err.Error(), "https://blobhound.ai/guide#keys") {
 		t.Fatal("expected missing identity error")
 	}
 	for _, mode := range []string{"unknown", "file"} {
@@ -125,7 +125,8 @@ func TestMissingKeyringEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := run(t.Context(), []string{"list"})
-	if err == nil || !strings.Contains(diagnostic(err), "entry missing") || strings.Contains(diagnostic(err), "init") {
+	if err == nil || !strings.Contains(diagnostic(err), "entry missing") || strings.Contains(diagnostic(err), "init") ||
+		!strings.HasSuffix(diagnostic(err), "https://blobhound.ai/guide#keyring-access") {
 		t.Fatalf("expected a missing keyring entry, got %v", err)
 	}
 }
