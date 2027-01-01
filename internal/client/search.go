@@ -18,14 +18,14 @@ import (
 // All text, filters and similarity calculations stay on the device.
 type SearchOptions struct {
 	Fields
-	Query       string
-	Format      string
-	FileFrom    string
-	FileTo      string
-	SavedSince  string
-	SavedBefore string
-	KeywordOnly bool
-	Limit       int
+	Query       string `json:"query,omitempty"`
+	Format      string `json:"format,omitempty"`
+	FileFrom    string `json:"file_from,omitempty"`
+	FileTo      string `json:"file_to,omitempty"`
+	SavedSince  string `json:"saved_since,omitempty"`
+	SavedBefore string `json:"saved_before,omitempty"`
+	KeywordOnly bool   `json:"keyword_only,omitempty"`
+	Limit       int    `json:"limit,omitempty"`
 }
 
 func uploadTime(field, s string) (time.Time, error) {

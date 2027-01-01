@@ -14,7 +14,7 @@ cmp LICENSE "$work/$name/LICENSE"
 grep -q "^filippo.io/age " "$work/$name/DEPENDENCY_LICENSES"
 cp dist/cli.test "$work/"
 installer="$work/$name/install.sh"
-unset CLAUDE_CONFIG_DIR BLOBHOUND_IDENTITY BLOBHOUND_IDENTITY_MODE BLOBHOUND_PASSPHRASE_FILE
+unset CLAUDE_CONFIG_DIR CODEX_HOME PI_CODING_AGENT_DIR BLOBHOUND_IDENTITY BLOBHOUND_IDENTITY_MODE BLOBHOUND_PASSPHRASE_FILE
 unset BLOBHOUND_STORAGE BLOBHOUND_S3_ENDPOINT BLOBHOUND_S3_BUCKET BLOBHOUND_S3_STYLE
 export HOME="$work/Test Home"
 export XDG_CONFIG_HOME="$HOME/.config"
@@ -104,11 +104,40 @@ SH
     helper="$HOME/.local/share/blobhound/scripts/blobhound"
     [[ -x $helper && $HOME/.agents/skills/blobhound/scripts/blobhound -ef $helper ]]
     printf '%s\n' mcp add blobhound --env "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" \
-        --env "XDG_CONFIG_HOME=$XDG_CONFIG_HOME" -- "$helper" mcp > expected
+        --env "XDG_CONFIG_HOME=$XDG_CONFIG_HOME" -- "$helper" mcp --workspace . > expected
     cmp expected "$HOME/registered"
     "$installer" --codex-mcp </dev/null > log
     grep -q 'Keeping your existing blobhound MCP' log
     [[ ! -e $HOME/.claude && ! -e $HOME/.gemini ]]
+)
+
+# Pi shares the skill directory with Codex, but registration is per host.
+(
+    export HOME="$work/Pi Home" PI_CODING_AGENT_DIR="$work/Pi profile"
+    export XDG_CONFIG_HOME="$HOME/.config" CODEX_HOME="$HOME/.codex"
+    mkdir -p "$HOME" "$PI_CODING_AGENT_DIR" "$work/pi-bin"
+    cat > "$work/pi-bin/pi" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == mcp && $2 == add && $3 == blobhound ]] || exit 1
+set -C
+printf '%s\n' "$@" > "$HOME/pi-registration"
+SH
+    chmod +x "$work/pi-bin/pi"
+    export PATH="$work/pi-bin:$work/codex-bin:$PATH"
+    "$installer" --pi-mcp --dry-run > plan
+    grep -q 'Pi MCP' plan
+    [[ ! -e $HOME/pi-registration && ! -e $HOME/.local ]]
+    "$installer" --agent pi </dev/null > log
+    [[ ! -e $HOME/pi-registration ]]
+    "$installer" --pi-mcp </dev/null > log
+    grep -Fxq "$HOME/.local/share/blobhound/scripts/blobhound" "$HOME/pi-registration"
+    grep -Fxq direct "$HOME/pi-registration"
+    grep -Fxq -- --workspace "$HOME/pi-registration"
+    [[ ! -e $HOME/registered && ! -e $HOME/.claude && ! -e $HOME/.gemini ]]
+    printf '%s\n' '{"mcpServers":{"blobhound":{"enabled":false,"command":"custom"}}}' > "$PI_CODING_AGENT_DIR/mcp.json"
+    "$installer" --pi-mcp </dev/null > log
+    grep -q 'Keeping your existing blobhound MCP configuration in Pi' log
 )
 
 # Run the piped release script in a real terminal, with a local archive and
@@ -181,6 +210,38 @@ SH
         [[ ${#files[@]} == 1 && $(stat -c %a "${files[0]}") == 600 ]]
         grep -Fxq "BLOBHOUND_PASSPHRASE_FILE=${files[0]}" "$HOME/registered"
         if grep -q 'short' "$HOME/registered"; then exit 1; fi
+
+        # A later Pi install must use the registered path even if a second,
+        # newer passphrase file exists. No secret values travel through argv.
+        touch "$HOME/.local/state/blobhound/passphrase.XXXXXXXX"
+        cat > "$work/pi-bin/codex" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 == mcp && $2 == add && $3 == blobhound ]]; then
+    printf '%s\n' "$@" > "$HOME/upgrade"
+    exit
+fi
+[[ $* == 'mcp get blobhound --json' ]]
+node -e '
+    const env = {XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, BLOBHOUND_PASSPHRASE_FILE: process.env.SAVED_PATH};
+    const command = process.env.HOME + "/.local/share/blobhound/scripts/blobhound";
+    console.log(JSON.stringify({enabled:true, transport:{type:"stdio", command, args:["mcp"], env}}));
+'
+SH
+        chmod +x "$work/pi-bin/codex"
+        export PATH="$work/pi-bin:$PATH" SAVED_PATH="${files[0]}"
+        printf 'y\n' | SHELL=/bin/bash script -qec 'cat download.sh | bash -s -- --agent pi' /dev/null > log
+        grep -q 'Enable blobhound MCP file tools in Pi' log
+        grep -Fxq "BLOBHOUND_PASSPHRASE_FILE=${files[0]}" "$HOME/pi-registration"
+        if grep -q 'short' "$HOME/pi-registration"; then exit 1; fi
+
+        # Updating an existing list-only registration needs explicit consent.
+        printf 'n\n' | run_install > log
+        grep -q 'Upgrade blobhound MCP in Codex' log
+        [[ ! -e $HOME/upgrade ]]
+        printf 'y\n' | run_install > log
+        grep -Fxq "BLOBHOUND_PASSPHRASE_FILE=${files[0]}" "$HOME/upgrade"
+        [[ $(tail -3 "$HOME/upgrade") == $'mcp\n--workspace\n.' ]]
     fi
 )
 

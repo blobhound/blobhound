@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"blobhound/internal/client"
 	"blobhound/internal/testapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zalando/go-keyring"
@@ -29,7 +31,7 @@ func TestMCPList(t *testing.T) {
 	// Hosts discover tools before users have set up an identity.
 	ctx := t.Context()
 	serverSide, clientSide := mcp.NewInMemoryTransports()
-	server, err := newMCPServer("test").Connect(ctx, serverSide, nil)
+	server, err := newMCPServer("test", nil).Connect(ctx, serverSide, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,4 +102,245 @@ func TestMCPList(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(nil, "noninteractive")
+}
+
+func fileSession(t *testing.T, workspace string, options *mcp.ClientOptions) *mcp.ClientSession {
+	t.Helper()
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	serverSide, clientSide := mcp.NewInMemoryTransports()
+	server, err := newMCPServer("test", root).Connect(t.Context(), serverSide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	host := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, options)
+	session, err := host.Connect(t.Context(), clientSide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func TestMCPFiles(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockRestore)
+	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("BLOBHOUND_IDENTITY", filepath.Join(dir, "identity"))
+	t.Setenv("BLOBHOUND_IDENTITY_MODE", "keyring")
+	t.Setenv("BLOBHOUND_STORAGE", "hosted")
+	t.Setenv("BLOBHOUND_URL", testapi.New(t))
+	t.Setenv("BLOBHOUND_ALLOW_LOOPBACK_HTTP", "1")
+	t.Setenv("DO_NOT_TRACK", "1")
+	cliOutput(t, "init")
+	secret := filepath.Join(dir, "private-secret")
+	t.Setenv("BLOBHOUND_PASSPHRASE_FILE", secret)
+	if err := os.Mkdir(filepath.Join(dir, "docs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("private-secret", "private-passphrase")
+	write("docs/one.txt", "private-bytes")
+	write("second.txt", "new content")
+	write(".env", "private-env")
+	for _, link := range []struct{ name, target string }{
+		{"outside", t.TempDir()}, {"inside", "docs"}, {"link", "docs/one.txt"},
+	} {
+		if err := os.Symlink(link.target, filepath.Join(dir, link.name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	external := filepath.Join(t.TempDir(), "external")
+	if err := os.WriteFile(external, []byte("private-external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(external, filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(filepath.Join(dir, "second.txt"), 16<<20+1); err != nil {
+		t.Fatal(err)
+	}
+	var action, question string
+	var approved bool
+	session := fileSession(t, dir, &mcp.ClientOptions{ElicitationHandler: func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		question = req.Params.Message
+		return &mcp.ElicitResult{Action: action, Content: map[string]any{"delete": approved}}, nil
+	}})
+	ctx := t.Context()
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) != 8 {
+		t.Fatalf("tool discovery: %+v, %v", tools, err)
+	}
+	want := map[string]bool{"list": true, "search": true, "inspect": true, "versions": true, "get": false, "put": false, "update": false, "delete": false}
+	for _, tool := range tools.Tools {
+		readOnly, ok := want[tool.Name]
+		if !ok || tool.Annotations == nil || tool.Annotations.ReadOnlyHint != readOnly {
+			t.Fatalf("unexpected tool: %+v", tool)
+		}
+		delete(want, tool.Name)
+	}
+	call := func(name string, args map[string]any, wantError bool, out any) {
+		t.Helper()
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || len(result.Content) != 1 || result.IsError != wantError {
+			t.Fatalf("%s: %+v, %v", name, result, err)
+		}
+		text := result.Content[0].(*mcp.TextContent).Text
+		if strings.Contains(text, "private-") || strings.Contains(text, dir) {
+			t.Fatal("exposed local path or secret")
+		}
+		if out != nil {
+			if err := json.Unmarshal([]byte(text), out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, name := range []string{"", "-", ".", "../file", "docs/../identity", dir, "docs", "link", "alias", "outside/one.txt", "inside/one.txt", "identity", "private-secret", ".env", "docs/.git/config", "second.txt", "missing", "missing/file", "a\\b", "ab\x00c"} {
+		call("put", map[string]any{"path": name}, true, nil)
+	}
+	write("second.txt", "new content")
+	var original, updated, inspected client.Item
+	call("put", map[string]any{"path": "docs/one.txt", "project": "Atlas", "description": "Flight report", "tags": []string{"flight"}}, false, &original)
+	if original.Name != "one.txt" || original.Version != 1 || original.ID == "" {
+		t.Fatalf("put: %+v", original)
+	}
+	call("inspect", map[string]any{"id": original.ID}, false, &inspected)
+	if inspected.Description != "Flight report" || inspected.Project != "Atlas" || inspected.ID != original.ID {
+		t.Fatal("metadata mismatch")
+	}
+	var page client.Results
+	call("search", map[string]any{"query": "flight", "project": "Atlas", "tags": []string{"flight"}, "keyword_only": true}, false, &page)
+	if len(page.Items) != 1 || page.Items[0].ID != original.ID {
+		t.Fatal("search did not find upload")
+	}
+	call("search", map[string]any{"project": "Other"}, false, &page)
+	if len(page.Items) != 0 {
+		t.Fatal("ignored filter")
+	}
+	call("search", map[string]any{}, true, nil)
+	call("update", map[string]any{"path": "second.txt", "id": ""}, true, nil)
+	call("update", map[string]any{"path": "second.txt", "id": original.ID}, false, &updated)
+	if updated.Version != 2 || updated.PreviousID != original.ID || updated.Name != original.Name || updated.Project != "Atlas" {
+		t.Fatal("did not preserve version history")
+	}
+	call("update", map[string]any{"path": "second.txt", "id": original.ID}, true, nil)
+	call("versions", map[string]any{"id": original.ID, "limit": -1}, true, nil)
+	call("versions", map[string]any{"id": "invalid"}, true, nil)
+	call("versions", map[string]any{"id": original.ID, "limit": 1}, false, &page)
+	if len(page.Items) != 1 || page.Next != updated.ID || page.Items[0].ID != updated.ID {
+		t.Fatal("first version page")
+	}
+	page = client.Results{}
+	call("versions", map[string]any{"id": updated.ID, "after": updated.ID}, false, &page)
+	if len(page.Items) != 1 || page.Next != "" || page.Items[0].ID != original.ID {
+		t.Fatal("second version page")
+	}
+	call("versions", map[string]any{"id": updated.ID, "after": strings.Repeat("0", 32)}, true, nil)
+	for _, name := range []string{"../escape", "outside/escape", "docs/one.txt", "link", "missing/one.txt", "-", ".git/config"} {
+		call("get", map[string]any{"path": name, "id": original.ID}, true, nil)
+	}
+	var got getArgs
+	call("get", map[string]any{"id": "", "path": "failed.txt"}, true, nil)
+	call("get", map[string]any{"id": strings.Repeat("0", 32), "path": "failed.txt"}, true, nil)
+	if _, err := os.Stat(filepath.Join(dir, "failed.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("failed download left output")
+	}
+	call("get", map[string]any{"id": original.ID, "path": "docs/copy.txt"}, false, &got)
+	if got.Path != "docs/copy.txt" || got.ID != original.ID {
+		t.Fatal("unexpected destination")
+	}
+	call("get", map[string]any{"id": updated.ID, "path": got.Path}, true, nil)
+	file := filepath.Join(dir, "docs/copy.txt")
+	content, err := os.ReadFile(file) // #nosec G304 -- constant filename in the test workspace
+	if err != nil || string(content) != "private-bytes" {
+		t.Fatal("wrong download")
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("insecure permissions")
+	}
+
+	del := map[string]any{"id": updated.ID}
+	call("delete", map[string]any{"id": updated.ID, "confirm": true}, true, nil)
+	if question != "" {
+		t.Fatal("unexpected confirmation")
+	}
+	action = "decline"
+	call("delete", del, true, nil)
+	if !strings.Contains(question, updated.ID) || !strings.Contains(question, original.Name) {
+		t.Fatalf("wrong confirmation: %q", question)
+	}
+	action = "accept"
+	call("delete", del, true, nil)
+	other := fileSession(t, dir, nil)
+	if result, err := other.CallTool(ctx, &mcp.CallToolParams{Name: "delete", Arguments: del}); err != nil || !result.IsError {
+		t.Fatal("deletion without confirmation support")
+	}
+	call("inspect", del, false, nil)
+	// Even a trusted client must present the challenge for this exact version.
+	manual := fileSession(t, dir, &mcp.ClientOptions{
+		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+		ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			return nil, errors.New("unexpected automatic confirmation")
+		},
+	})
+	challenge, err := manual.CallTool(ctx, &mcp.CallToolParams{Name: "delete", Arguments: del})
+	if err != nil || !challenge.NeedsInput() || len(challenge.InputRequests) != 1 {
+		t.Fatalf("expected delete challenge: %+v, %v", challenge, err)
+	}
+	for key := range challenge.InputRequests {
+		response := mcp.InputResponseMap{key: &mcp.ElicitResult{Action: "accept", Content: map[string]any{"delete": true}}}
+		for _, id := range []string{original.ID, updated.ID} {
+			r, err := manual.CallTool(ctx, &mcp.CallToolParams{
+				Name: "delete", Arguments: map[string]string{"id": id}, InputResponses: response,
+			})
+			if err != nil || !r.IsError {
+				t.Fatalf("accepted mismatched or replayed approval: %+v, %v", r, err)
+			}
+		}
+	}
+	approved = true
+	var deleted deleteResult
+	call("delete", del, false, &deleted)
+	if deleted.Deleted != updated.ID {
+		t.Fatal("wrong deletion")
+	}
+	call("inspect", del, true, nil)
+	var remaining listPage
+	call("list", nil, false, &remaining)
+	if len(remaining.Items) != 1 || remaining.Items[0].ID != original.ID {
+		t.Fatal("did not promote previous version")
+	}
+}
+
+func TestMCPWorkspaceBounds(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fileTools{root: root}
+	if _, _, err := f.parent("file.txt"); err == nil {
+		t.Fatal("allowed transfers from the home directory")
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.parent("file.txt"); err == nil {
+		t.Fatal("lost confinement after workspace close")
+	}
+	if err := run(t.Context(), []string{"mcp", "--workspace", filepath.Join(home, "missing")}); err == nil {
+		t.Fatal("started with a missing workspace")
+	}
 }

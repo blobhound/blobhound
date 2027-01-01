@@ -50,7 +50,16 @@ curl -fsSL https://blobhound.ai/install.sh | bash
 
 **New to blobhound?** Enter **`y`** when the installer offers to create your first keys. These keys form your blobhound identity. By default, blobhound stores them in your **OS keyring** so your local agents can use the same identity.
 
-**Using Codex?** You can enable the read-only MCP tool during setup. Restart Codex and ask it to list your files. Codex starts the helper automatically. The tool shares filenames, IDs and sizes. Use the regular skill for search, uploads and downloads.
+**Using Codex or Pi?** Enable MCP file tools during setup. If you previously enabled listing only, accept the upgrade to use the other tools. Restart Codex or run `/reload` in Pi. Open a trusted project folder and ask your agent to save, find or download a file. The agent starts blobhound automatically.
+
+<details>
+<summary><strong>What can the MCP tools access?</strong></summary>
+
+Your agent can search your storage, list files, inspect details and browse versions. For uploads and updates it can read individual files in the folder where it starts blobhound. Downloads create new private files there. Use a project folder and keep secrets outside it. Hidden paths, links and paths outside the project are blocked.
+
+Deleting a stored version requires a confirmation form. If your agent can’t show the form, you can delete that version in your terminal. Setup, key backups and recovery stay in your terminal.
+
+</details>
 
 **Already use blobhound on another computer?** Press Enter to skip key creation and [restore your backup](#take-your-keys-with-you). New keys can’t open your existing files. If you’re updating on the same computer, the installer keeps your keys.
 
@@ -74,7 +83,7 @@ curl -fsSL https://blobhound.ai/install.sh | bash
 - **You see `OK` or a verification request.** Your keys work in the terminal. On Linux, the agent’s sandbox can block access to an unlocked keyring. In Codex, ask for one-time approval to run just the requested blobhound command outside the sandbox.
 - **You see a keyring error here too.** Use the same desktop account and keyring where you created or restored your keys. On Linux, check that your Secret Service provider is running. Unlock the keyring if it’s locked. **Keep your existing identity.** Creating new keys won’t restore access to your files.
 
-**Setting up for the first time without a keyring?** If key creation fails, the installer can offer to encrypt your keys in a file. For automatic access, this option saves your passphrase in plain text in a separate private file. **Anyone who can read both files can use your keys.** Codex receives the path to the passphrase file when you enable MCP.
+**Setting up for the first time without a keyring?** If key creation fails, the installer can offer to encrypt your keys in a file. For automatic access, this option saves your passphrase in plain text in a separate private file. **Anyone who can read both files can use your keys.** When you enable MCP, the installer gives the selected agent the path to that file.
 
 If you prefer to enter the passphrase yourself whenever you use the CLI, decline that option and run this command.
 

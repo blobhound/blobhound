@@ -277,7 +277,15 @@ func printResult(v any, err error) error {
 
 // Identities and retrieved files must never overwrite existing paths.
 func writeNew(path string, r io.Reader) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) // #nosec G304 -- explicit local output, exclusive creation
+	return writeNewFile(nil, path, r)
+}
+
+func writeNewFile(dir *os.Root, path string, r io.Reader) error {
+	open, remove := os.OpenFile, os.Remove
+	if dir != nil {
+		open, remove = dir.OpenFile, dir.Remove
+	}
+	f, err := open(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
@@ -289,7 +297,7 @@ func writeNew(path string, r io.Reader) error {
 		err = closeErr
 	}
 	if err != nil {
-		_ = os.Remove(path)
+		_ = remove(path)
 	}
 	return err
 }

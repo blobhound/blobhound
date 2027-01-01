@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"os"
@@ -20,10 +21,18 @@ import (
 
 // Exercise the installed binary over actual stdio, with the same encrypted
 // file identity and storage as the CLI round trip.
-func checkMCP(t *testing.T, first client.Item) {
+func checkMCP(t *testing.T, first client.Item, original []byte) {
 	t.Helper()
-	host := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	cmd := exec.CommandContext(t.Context(), "./blobhound", "mcp")
+	host := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, &mcp.ClientOptions{
+		ElicitationHandler: func(_ context.Context, q *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			if !strings.Contains(q.Params.Message, "roundtrip.txt") {
+				return &mcp.ElicitResult{Action: "decline"}, nil
+			}
+			return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"delete": true}}, nil
+		},
+	})
+	work := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), "./blobhound", "mcp", "--workspace", work) // #nosec G204 -- fixed local executable and test-owned workspace
 	session, err := host.Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -45,6 +54,27 @@ func checkMCP(t *testing.T, first client.Item) {
 	if diff := cmp.Diff(want, r.StructuredContent); diff != "" {
 		t.Fatalf("MCP list (-want +got)\n%s", diff)
 	}
+	call := func(name string, args map[string]any) string {
+		t.Helper()
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || res.IsError || len(res.Content) != 1 {
+			t.Fatalf("MCP %s failed: %+v, %v", name, res, err)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+	if err := os.WriteFile(filepath.Join(work, "roundtrip.txt"), original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var saved client.Item
+	if err := json.Unmarshal([]byte(call("put", map[string]any{"path": "roundtrip.txt"})), &saved); err != nil || saved.ID == "" {
+		t.Fatalf("upload: %v", err)
+	}
+	call("get", map[string]any{"id": saved.ID, "path": "copy.txt"})
+	got, err := os.ReadFile(filepath.Join(work, "copy.txt")) // #nosec G304 -- test workspace
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatal("MCP download differs from upload")
+	}
+	call("delete", map[string]any{"id": saved.ID})
 }
 
 // TestCLIRoundTrip uses the built CLI and a temporary API fixture across processes.
@@ -151,7 +181,7 @@ func testCommands(t *testing.T) {
 	if diff := cmp.Diff(uploaded, slices.Concat(first.Items, last.Items)); diff != "" {
 		t.Fatalf("listed records (-want +got)\n%s", diff)
 	}
-	checkMCP(t, uploaded[0])
+	checkMCP(t, uploaded[0], original)
 	var inspected client.Item
 	if err := json.Unmarshal(cli(nil, "inspect", first.Next), &inspected); err != nil || !cmp.Equal(uploaded[1], inspected) {
 		t.Fatalf("inspected record differs from upload: %v", err)
