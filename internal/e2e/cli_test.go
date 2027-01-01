@@ -8,13 +8,44 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"blobhound/internal/client"
 	"blobhound/internal/testapi"
 	"github.com/google/go-cmp/cmp"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// Exercise the installed binary over actual stdio, with the same encrypted
+// file identity and storage as the CLI round trip.
+func checkMCP(t *testing.T, first client.Item) {
+	t.Helper()
+	host := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	cmd := exec.CommandContext(t.Context(), "./blobhound", "mcp")
+	session, err := host.Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := session.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list", Arguments: map[string]int{"limit": 1}})
+	if err != nil || r.IsError {
+		t.Fatalf("MCP list failed: %+v, %v", r, err)
+	}
+	size := json.Number(strconv.FormatInt(first.Size, 10))
+	want := map[string]any{
+		"items": []any{map[string]any{"id": first.ID, "name": first.Name, "size": size}},
+		"next":  first.ID,
+	}
+	if diff := cmp.Diff(want, r.StructuredContent); diff != "" {
+		t.Fatalf("MCP list (-want +got)\n%s", diff)
+	}
+}
 
 // TestCLIRoundTrip uses the built CLI and a temporary API fixture across processes.
 func TestCLIRoundTrip(t *testing.T) {
@@ -120,6 +151,7 @@ func testCommands(t *testing.T) {
 	if diff := cmp.Diff(uploaded, slices.Concat(first.Items, last.Items)); diff != "" {
 		t.Fatalf("listed records (-want +got)\n%s", diff)
 	}
+	checkMCP(t, uploaded[0])
 	var inspected client.Item
 	if err := json.Unmarshal(cli(nil, "inspect", first.Next), &inspected); err != nil || !cmp.Equal(uploaded[1], inspected) {
 		t.Fatalf("inspected record differs from upload: %v", err)

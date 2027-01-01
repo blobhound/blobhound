@@ -52,6 +52,14 @@ func clientConfig() client.Config {
 	return cfg
 }
 
+func storageClient(ctx context.Context, allowPrompt bool) (*client.Client, error) {
+	id, err := readIdentity(ctx, allowPrompt)
+	if err != nil {
+		return nil, err
+	}
+	return client.New(clientConfig(), id)
+}
+
 // Keep stdin reads interruptible so a cancelled command can unwind its defers.
 type commandInput struct {
 	ctx  context.Context
@@ -151,6 +159,7 @@ Free cloud storage from blobhound
 	})
 	root.CompletionOptions.DisableDefaultCmd = true
 	addTelemetry(root)
+	root.AddCommand(mcpCommand())
 	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return errors.New("invalid flags, see command help") })
 	for name, help := range map[string]string{
 		"init":    "Create your first keys (OS keyring by default)",
@@ -163,11 +172,7 @@ Free cloud storage from blobhound
 	}
 	remote := func(use, help string, count cobra.PositionalArgs, fn func(*client.Client, []string) error) *pflag.FlagSet {
 		cmd := &cobra.Command{Use: use, Short: help, Args: count, RunE: func(_ *cobra.Command, args []string) error {
-			id, err := loadIdentity(ctx)
-			if err != nil {
-				return err
-			}
-			c, err := client.New(clientConfig(), id)
+			c, err := storageClient(ctx, true)
 			if err != nil {
 				return err
 			}

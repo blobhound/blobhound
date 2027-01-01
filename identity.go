@@ -112,6 +112,10 @@ func promptPassphrase(confirm bool, read func(string) ([]byte, error)) ([]byte, 
 }
 
 func loadIdentity(ctx context.Context) (*vault.Identity, error) {
+	return readIdentity(ctx, true)
+}
+
+func readIdentity(ctx context.Context, allowPrompt bool) (*vault.Identity, error) {
 	path, err := identityPath()
 	if err != nil {
 		return nil, err
@@ -133,6 +137,9 @@ func loadIdentity(ctx context.Context) (*vault.Identity, error) {
 	}
 	if !bytes.HasPrefix(data, []byte("age-encryption.org/v1\n")) {
 		return nil, errors.New("unsupported identity format")
+	}
+	if !allowPrompt && os.Getenv("BLOBHOUND_PASSPHRASE_FILE") == "" {
+		return nil, errors.New("encrypted file identity requires BLOBHOUND_PASSPHRASE_FILE for noninteractive use")
 	}
 	p, err := passphrase(ctx, false)
 	if err != nil {

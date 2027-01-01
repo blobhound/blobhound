@@ -15,6 +15,10 @@ Install or update blobhound for all supported local agents by default.
 
 Codex and Pi share ~/.agents/skills. In a terminal, you can create your first
 keys during installation. Existing keys are left alone. Reload your agent after setup.
+
+Optional read-only MCP preview for trusted local agents
+  Use ~/.local/share/blobhound/scripts/blobhound with the single argument mcp
+  to list filenames, IDs and sizes. The installer leaves MCP settings alone.
 HELP
 }
 
