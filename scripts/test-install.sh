@@ -51,7 +51,11 @@ grep -Fxq "      $command_path recover < blobhound-backup.age" "$work/installed"
 grep -Fxq "      $command_path verify" "$work/installed"
 grep -q 'telemetry is off by default' "$work/installed"
 [[ $("$dest/scripts/blobhound" telemetry status) == off ]]
-"$dest/scripts/blobhound" verify --help | grep -q 'one-time code'
+# Let Cobra finish writing before grep exits. An early pipe close can cause SIGPIPE.
+"$dest/scripts/blobhound" verify --help > "$work/verify-help"
+grep -q 'one-time code' "$work/verify-help"
+"$dest/scripts/blobhound" mcp --help > "$work/mcp-help"
+grep -q 'list tool' "$work/mcp-help"
 touch "$dest/keep"
 echo old > "$dest/SKILL.md"
 "$installer" </dev/null
