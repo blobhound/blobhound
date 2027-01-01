@@ -20,7 +20,8 @@ func TestFileIdentityRecovery(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "first")
 	pass := filepath.Join(dir, "pass")
-	p := rand.Text()
+	// Exercise a passphrase shorter than the old minimum across init, export and recovery.
+	p := rand.Text()[:10]
 	if err := os.WriteFile(pass, []byte(p+"\r\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -80,12 +81,12 @@ func TestIdentityErrors(t *testing.T) {
 			t.Fatal("created identity without valid settings")
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "short"), []byte("short"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "empty"), []byte("\r\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BLOBHOUND_PASSPHRASE_FILE", filepath.Join(dir, "short"))
+	t.Setenv("BLOBHOUND_PASSPHRASE_FILE", filepath.Join(dir, "empty"))
 	if err := identityCommand(t.Context(), "init"); err == nil {
-		t.Fatal("accepted short passphrase")
+		t.Fatal("accepted empty passphrase")
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("left an identity on disk")

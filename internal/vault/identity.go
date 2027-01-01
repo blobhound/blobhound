@@ -111,9 +111,6 @@ func FromKeyring(secret []byte) (*Identity, error) {
 }
 
 func (i *Identity) Export(passphrase []byte) ([]byte, error) {
-	if len(passphrase) < 16 {
-		return nil, errors.New("use a strong recovery passphrase of at least 16 bytes")
-	}
 	r, err := age.NewScryptRecipient(string(passphrase))
 	if err != nil {
 		return nil, err
@@ -133,7 +130,7 @@ func (i *Identity) Export(passphrase []byte) ([]byte, error) {
 
 func Recover(bundle, passphrase []byte) (*Identity, error) {
 	bad := errors.New("invalid encrypted recovery bundle or passphrase")
-	if len(bundle) > MaxBundle || len(passphrase) < 16 {
+	if len(bundle) > MaxBundle {
 		return nil, bad
 	}
 	k, err := age.NewScryptIdentity(string(passphrase))

@@ -50,6 +50,8 @@ curl -fsSL https://blobhound.ai/install.sh | bash
 
 **New to blobhound?** Enter **`y`** when the installer offers to create your first keys. These keys form your blobhound identity. By default, blobhound stores them in your **OS keyring** so your local agents can use the same identity.
 
+**Using Codex?** You can enable the read-only MCP tool during setup. Restart Codex and ask it to list your files. Codex starts the helper automatically. The tool shares filenames, IDs and sizes. Use the regular skill for search, uploads and downloads.
+
 **Already use blobhound on another computer?** Press Enter to skip key creation and [restore your backup](#take-your-keys-with-you). New keys can’t open your existing files. If you’re updating on the same computer, the installer keeps your keys.
 
 **Skipped the prompt or got “no identity” in Codex?** To create your first keys, run this once in your terminal.
@@ -72,13 +74,15 @@ curl -fsSL https://blobhound.ai/install.sh | bash
 - **You see `OK` or a verification request.** Your keys work in the terminal. On Linux, the agent’s sandbox can block access to an unlocked keyring. In Codex, ask for one-time approval to run just the requested blobhound command outside the sandbox.
 - **You see a keyring error here too.** Use the same desktop account and keyring where you created or restored your keys. On Linux, check that your Secret Service provider is running. Unlock the keyring if it’s locked. **Keep your existing identity.** Creating new keys won’t restore access to your files.
 
-**Setting up for the first time without a keyring?** You can create your first keys in a passphrase-encrypted file.
+**Setting up for the first time without a keyring?** If key creation fails, the installer can offer to encrypt your keys in a file. For automatic access, this option saves your passphrase in plain text in a separate private file. **Anyone who can read both files can use your keys.** Codex receives the path to the passphrase file when you enable MCP.
+
+If you prefer to enter the passphrase yourself whenever you use the CLI, decline that option and run this command.
 
 ```sh
 BLOBHOUND_IDENTITY_MODE=file "$HOME/.local/share/blobhound/scripts/blobhound" init
 ```
 
-Choose a long, unique passphrase of at least 16 characters. You’ll need it whenever you use these keys. For an agent without a terminal, set `BLOBHOUND_PASSPHRASE_FILE` in its environment to the path of a private file containing the passphrase. Restrict the file to your user (`chmod 600`) and keep it separate from your keys. **Never paste a passphrase into chat.**
+Choose a long, unique passphrase. You’ll need it whenever you use these keys. For an agent without a terminal, set `BLOBHOUND_PASSPHRASE_FILE` in its environment to the path of a private file containing the passphrase. Restrict the file to your user (`chmod 600`) and keep it separate from your keys. **Never paste a passphrase into chat.**
 
 </details>
 
@@ -99,7 +103,7 @@ Each user can save up to **16 MiB per file** and **5 GiB total**, including olde
 
 You can store any file type. We discourage non-text formats such as PDFs, images and archives because agents may need extra tools to use them.
 
-📬 **Verify your email once** by running this command in your own terminal.
+📬 **Verify your email once** during setup. If you skipped this step, run this command in your own terminal.
 
 ```sh
 "$HOME/.local/share/blobhound/scripts/blobhound" verify
@@ -281,7 +285,7 @@ Install blobhound on the new computer, **skip key creation**, then ask your agen
 <details>
 <summary>🔑 <strong>Export and restore your keys from the terminal</strong></summary>
 
-On your current computer, run this command and choose a long, unique passphrase of at least 16 characters when prompted.
+On your current computer, run this command and choose a long, unique passphrase when prompted.
 
 ```sh
 (umask 077 && set -C && "$HOME/.local/share/blobhound/scripts/blobhound" export > blobhound-backup.age)

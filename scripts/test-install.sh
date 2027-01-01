@@ -79,6 +79,38 @@ HOME="$work/selected" "$installer" --agent pi --agent codex --skills-dir "$work/
 [[ ! -e $work/selected/.claude && ! -e $work/selected/.gemini ]]
 [[ "$work/extra skills/blobhound" -ef "$work/selected/.agents/skills/blobhound" ]]
 
+# Use a stand-in for Codex so this test never changes a developer's config.
+(
+    export HOME="$work/Codex Home" CODEX_HOME="$work/Codex Home/.codex"
+    export XDG_CONFIG_HOME="$HOME/.config" DBUS_SESSION_BUS_ADDRESS="unix:path=$work/session"
+    mkdir -p "$HOME" "$work/codex-bin"
+    cat > "$work/codex-bin/codex" <<'SH'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+    'mcp get blobhound --json') test -f "$HOME/registered" ;;
+    'mcp add blobhound '*) set -C; printf '%s\n' "$@" > "$HOME/registered" ;;
+    *) exit 1 ;;
+esac
+SH
+    chmod +x "$work/codex-bin/codex"
+    export PATH="$work/codex-bin:$PATH"
+    "$installer" --codex-mcp --dry-run > plan
+    grep -q 'Codex MCP' plan
+    [[ ! -e $HOME/registered && ! -e $HOME/.local ]]
+    "$installer" --agent codex </dev/null > log
+    [[ ! -e $HOME/registered ]]
+    "$installer" --codex-mcp </dev/null > log
+    helper="$HOME/.local/share/blobhound/scripts/blobhound"
+    [[ -x $helper && $HOME/.agents/skills/blobhound/scripts/blobhound -ef $helper ]]
+    printf '%s\n' mcp add blobhound --env "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" \
+        --env "XDG_CONFIG_HOME=$XDG_CONFIG_HOME" -- "$helper" mcp > expected
+    cmp expected "$HOME/registered"
+    "$installer" --codex-mcp </dev/null > log
+    grep -q 'Keeping your existing blobhound MCP' log
+    [[ ! -e $HOME/.claude && ! -e $HOME/.gemini ]]
+)
+
 # Run the piped release script in a real terminal, with a local archive and
 # file-mode keys so the test never needs a desktop keyring.
 (
@@ -90,7 +122,7 @@ while [[ $1 != --output ]]; do shift; done
 cp "./${3##*/}" "$2"
 SH
     chmod +x bin/curl
-    export PATH="$work/bin:$PATH" DO_NOT_TRACK=1 BLOBHOUND_IDENTITY_MODE=file
+    export PATH="$work/bin:$work/codex-bin:$PATH" DO_NOT_TRACK=1 BLOBHOUND_IDENTITY_MODE=file
     export BLOBHOUND_IDENTITY="$work/test identity" BLOBHOUND_PASSPHRASE_FILE="$work/pass"
     run_install() {
         local command='cat download.sh | bash -s -- --agent codex'
@@ -115,11 +147,12 @@ SH
     grep -Fq "$command_path init" log
     [[ ! -e $BLOBHOUND_IDENTITY ]]
     head -c 32 /dev/urandom > "$BLOBHOUND_PASSPHRASE_FILE"
-    printf 'YES\n' | run_install > log
+    # Decline MCP registration and hosted verification in the isolated home.
+    printf 'YES\nn\nn\n' | run_install > log
     grep -q 'Created your keys' log
     grep -q '^age-encryption.org/v1' "$BLOBHOUND_IDENTITY"
     cp "$BLOBHOUND_IDENTITY" saved
-    printf 'y\n' | run_install > log
+    printf 'n\n' | run_install > log
     grep -q 'Keeping your existing' log
     if grep -Eq 'Run init now|scripts/blobhound init' log; then exit 1; fi
     cmp saved "$BLOBHOUND_IDENTITY"
@@ -131,11 +164,23 @@ SH
     if [[ $OSTYPE == linux* ]]; then
         unset BLOBHOUND_IDENTITY BLOBHOUND_IDENTITY_MODE BLOBHOUND_PASSPHRASE_FILE
         export DBUS_SESSION_BUS_ADDRESS="unix:path=$work/no-bus"
-        printf 'y\n' | run_install > log
+        printf 'y\nn\n' | run_install > log
         grep -q 'OS keyring unavailable.*D-Bus' log
         grep -Fq 'https://blobhound.ai/guide#keyring-access' log
         grep -Fq "BLOBHOUND_IDENTITY_MODE=file $command_path init" log
         [[ ! -e $XDG_CONFIG_HOME/blobhound/identity ]]
+
+        # File setup retries empty and mismatched input and accepts a short match.
+        printf 'y\ny\n\nshort\nwrong\nshort\nshort\ny\nn\n' | run_install > log
+        grep -q 'Passphrase cannot be empty' log
+        grep -q 'Passphrases do not match' log
+        grep -q 'Created your keys in a passphrase-encrypted file' log
+        grep -q '^age-encryption.org/v1' "$XDG_CONFIG_HOME/blobhound/identity"
+        # The registration gets only the private file path, never its contents.
+        files=("$HOME"/.local/state/blobhound/passphrase.*)
+        [[ ${#files[@]} == 1 && $(stat -c %a "${files[0]}") == 600 ]]
+        grep -Fxq "BLOBHOUND_PASSPHRASE_FILE=${files[0]}" "$HOME/registered"
+        if grep -q 'short' "$HOME/registered"; then exit 1; fi
     fi
 )
 

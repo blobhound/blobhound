@@ -5,20 +5,18 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: ./install.sh [--agent NAME | --skills-dir DIR]... [--dry-run]
+Usage: ./install.sh [--agent NAME | --skills-dir DIR | --codex-mcp]... [--dry-run]
 
 Install or update blobhound for all supported local agents by default.
   --agent NAME       codex, pi, claude, or antigravity (repeatable)
+  --codex-mcp        Install for Codex and register the read-only list tool
   --skills-dir DIR   Register in another harness's skills directory
   --dry-run          Show destinations without building or writing files
   -h, --help         Show this help
 
-Codex and Pi share ~/.agents/skills. In a terminal, you can create your first
-keys during installation. Existing keys are left alone. Reload your agent after setup.
-
-Optional read-only MCP preview for trusted local agents
-  Use ~/.local/share/blobhound/scripts/blobhound with the single argument mcp
-  to list filenames, IDs and sizes. The installer leaves MCP settings alone.
+Codex and Pi share ~/.agents/skills. Interactive setup offers key creation,
+hosted storage verification and read-only MCP registration if Codex is present.
+Existing keys are left alone. Restart your agent after setup.
 HELP
 }
 
@@ -35,6 +33,8 @@ claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
 antigravity="$HOME/.gemini/config/skills"
 roots=()
 dry_run=false
+codex_mcp=false
+offer_codex=false
 add_root() {
     local root
     if (( ${#roots[@]} )); then
@@ -49,7 +49,8 @@ while (( $# )); do
     case "$1" in
         --agent)
             case "${2:-}" in
-                codex|pi) add_root "$shared" ;;
+                codex) offer_codex=true; add_root "$shared" ;;
+                pi) add_root "$shared" ;;
                 claude) add_root "$claude" ;;
                 antigravity) add_root "$antigravity" ;;
                 *) fail 'Expected --agent codex, pi, claude, or antigravity.' ;;
@@ -59,6 +60,7 @@ while (( $# )); do
             [[ -n ${2:-} && $2 != -* ]] || fail 'Expected --skills-dir DIR.'
             add_root "$2"
             shift 2 ;;
+        --codex-mcp) codex_mcp=true; add_root "$shared"; shift ;;
         --dry-run) dry_run=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) fail "Unknown option $1. Run with --help." ;;
@@ -66,6 +68,7 @@ while (( $# )); do
 done
 if (( ${#roots[@]} == 0 )); then
     roots=("$shared" "$claude" "$antigravity")
+    offer_codex=true
 fi
 
 # Check every destination before updating the shared helper or registering links.
@@ -91,6 +94,13 @@ for root in "${roots[@]}"; do
     fi
     if $dry_run; then printf 'Skill link         %s\n' "$link"; fi
 done
+if $codex_mcp; then
+    if $dry_run; then
+        printf 'Codex MCP          %s mcp (keep existing registration)\n' "$dest/scripts/blobhound"
+    else
+        command -v codex >/dev/null || fail 'Install the Codex CLI before using --codex-mcp.'
+    fi
+fi
 if $dry_run; then exit 0; fi
 
 mkdir -p "$HOME/.local/share"
@@ -129,6 +139,75 @@ done
 
 helper="$dest/scripts/blobhound"
 
+interactive=false
+if [[ -t 0 && -t 1 && -t 2 ]]; then interactive=true; fi
+confirm() {
+    local answer
+    $interactive && read -r -p "      $1 [y/N] " answer && [[ $answer =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+# The MCP process has no terminal. Only store a passphrase with explicit
+# consent, separately from the identity, and never put it on a command line.
+create_file_identity() {
+    local dir="$HOME/.local/state/blobhound" passfile first second
+    printf '\n      Without a keyring, blobhound can encrypt your keys with a passphrase.\n'
+    printf '      For automatic access, it will save the passphrase in plain text in a private file under %s.\n' "$dir"
+    printf '      Anyone who can read both files can use your keys.\n'
+    confirm 'Create file-based keys and save the passphrase on this computer?' || return 1
+    set +x
+    while true; do
+        IFS= read -rs -p '      Choose a long, unique passphrase: ' first || return 1
+        printf '\n'
+        if [[ -z $first ]]; then
+            printf '      Passphrase cannot be empty.\n'
+            continue
+        fi
+        IFS= read -rs -p '      Confirm passphrase: ' second || return 1
+        printf '\n'
+        if [[ $first == "$second" ]]; then break; fi
+        printf '      Passphrases do not match. Try again.\n'
+    done
+    mkdir -p "$dir" || return 1
+    passfile=$(mktemp "$dir/passphrase.XXXXXXXX") || return 1
+    if ! printf '%s\n' "$first" > "$passfile"; then
+        rm -- "$passfile"
+        return 1
+    fi
+    unset first second
+    if ! BLOBHOUND_IDENTITY_MODE=file BLOBHOUND_PASSPHRASE_FILE="$passfile" "$helper" init >/dev/null; then
+        rm -- "$passfile"
+        return 1
+    fi
+    export BLOBHOUND_PASSPHRASE_FILE="$passfile"
+    storage='a passphrase-encrypted file'
+    saved_passphrase=true
+}
+
+configure_codex() {
+    local var args
+    if codex mcp get blobhound --json >/dev/null 2>&1; then
+        if ! $saved_passphrase; then
+            printf '      Keeping your existing blobhound MCP configuration in Codex.\n'
+            return
+        fi
+        printf '      Codex needs the new passphrase file path. Replacing its blobhound entry resets custom settings.\n'
+        if ! confirm 'Replace the existing blobhound MCP entry in Codex?'; then
+            codex_mcp=false
+            printf '      Codex settings unchanged. Automatic access to the new keys is not configured.\n'
+            return
+        fi
+    elif ! $codex_mcp; then
+        printf '\n      Codex can start blobhound automatically to list filenames, IDs and sizes.\n'
+        confirm 'Enable read-only MCP in Codex?' || return 0
+    fi
+    args=(mcp add blobhound)
+    for var in DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME BLOBHOUND_IDENTITY BLOBHOUND_PASSPHRASE_FILE; do
+        if [[ -n ${!var:-} ]]; then args+=(--env "$var=${!var}"); fi
+    done
+    codex "${args[@]}" -- "$helper" mcp || fail 'Skill installed, but Codex MCP registration failed.'
+    codex_mcp=true
+}
+
 # Show copyable commands even when the install path contains spaces.
 command_path='~/.local/share/blobhound/scripts/blobhound'
 accent='' bold='' reset=''
@@ -159,16 +238,38 @@ if [[ ${BLOBHOUND_IDENTITY_MODE:-} == file ]]; then storage='a passphrase-encryp
 
 # Finish all interactive prompts before printing the copyable next steps.
 keys=pending
+saved_passphrase=false
 if [[ -e $identity || -L $identity ]]; then
     keys=existing
-elif [[ -t 0 && -t 1 && -t 2 ]]; then
+elif $interactive; then
     printf '\n  🔑  %sFirst time using blobhound?%s\n' "$bold" "$reset"
     printf '      Run init once to create keys in %s.\n' "$storage"
     printf '      %s%s init%s\n' "$accent" "$command_path" "$reset"
     printf '      Already have a backup? Press Enter to skip key creation.\n\n'
-    if read -r -p '      Run init now? [y/N] ' answer && [[ $answer =~ ^[Yy]([Ee][Ss])?$ ]]; then
-        if "$helper" init >/dev/null; then keys=created; else keys=failed; fi
+    if confirm 'Run init now?'; then
+        if "$helper" init >/dev/null; then
+            keys=created
+        elif [[ -z ${BLOBHOUND_IDENTITY_MODE:-} && -z ${BLOBHOUND_PASSPHRASE_FILE:-} &&
+                ! -e $identity && ! -L $identity ]] && create_file_identity; then
+            keys=created
+        else
+            keys=failed
+        fi
     fi
+fi
+
+if $codex_mcp || { $interactive && $offer_codex && [[ $keys == created || $keys == existing ]] && command -v codex >/dev/null; }; then
+    configure_codex
+fi
+
+s3=false
+if [[ ${BLOBHOUND_STORAGE:-} == s3 || ( -z ${BLOBHOUND_STORAGE:-} &&
+      -n ${BLOBHOUND_S3_ENDPOINT:-}${BLOBHOUND_S3_BUCKET:-}${BLOBHOUND_S3_STYLE:-} ) ]]; then
+    s3=true
+fi
+verified=false
+if [[ $keys == created ]] && ! $s3 && confirm 'Verify your email now for free hosted storage?'; then
+    if "$helper" verify; then verified=true; fi
 fi
 
 show_banner
@@ -193,12 +294,12 @@ case "$keys" in
         printf '      %s%s recover < blobhound-backup.age%s\n' "$accent" "$command_path" "$reset" ;;
 esac
 
-# Match the helper's backend selection without reading credentials.
-if [[ ${BLOBHOUND_STORAGE:-} == s3 || ( -z ${BLOBHOUND_STORAGE:-} &&
-      -n ${BLOBHOUND_S3_ENDPOINT:-}${BLOBHOUND_S3_BUCKET:-}${BLOBHOUND_S3_STYLE:-} ) ]]; then
+if $s3; then
     printf '\n  🪣  %s2. Your S3-compatible bucket%s\n' "$bold" "$reset"
     printf '      Keep your bucket settings in your agent’s environment.\n'
     printf '      No email verification needed. Your bucket’s retention rules apply.\n'
+elif $verified; then
+    printf '\n  ☁️  %s2. Hosted storage is ready%s\n' "$bold" "$reset"
 else
     printf '\n  ☁️  %s2. Choose storage%s\n' "$bold" "$reset"
     printf '      For 5 GiB of free cloud storage, verify your email once.\n'
@@ -207,6 +308,9 @@ else
     printf '      https://blobhound.ai/guide#s3\n'
 fi
 printf '\n  🐾  %s3. Restart your agent%s\n' "$bold" "$reset"
+if $codex_mcp; then
+    printf '      Codex starts enabled MCP servers automatically. Check /mcp in Codex.\n'
+fi
 printf '      Try “List my files in blobhound.”\n'
 printf '      Setup and troubleshooting at https://blobhound.ai/guide\n'
 printf '\n  ⚠️  The latest hosted version has no time limit. Older versions expire\n'
