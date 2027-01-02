@@ -19,7 +19,9 @@ Give `put`, `update` and `get` a single workspace-relative `path`. For example, 
 
 Use the CLI for setup, key management, verification and checks that hide file details. Older registrations may only offer `list`. Offer to guide the user through the installer upgrade. When MCP is unavailable, follow the CLI instructions below.
 
-The interactive installer offers MCP registration separately for Codex and Pi. On explicit request, use `--codex-mcp` or `--pi-mcp` to install the skill and register the server for the selected agent. Restart Codex or run `/reload` in Pi, then check `/mcp`. Let the user decide whether to upgrade a previous registration to workspace file access.
+The interactive installer offers MCP registration separately for Codex, Claude Code and Pi. On explicit request, use `--codex-mcp`, `--claude-mcp` or `--pi-mcp` to install the skill and register the server for the selected agent. Restart Codex or Claude Code, or run `/reload` in Pi, then check `/mcp`. Let the user decide whether to upgrade a previous registration to workspace file access.
+
+**Claude Code.** The installer registers a user-scoped stdio server across trusted projects. Start Claude in the intended project folder. If the expected tools are missing, check `/mcp` for a local or project entry that takes precedence. Keep custom settings intact. Use `--agent claude` to install the skill with an optional interactive MCP prompt.
 
 Other hosts can register the absolute path to the installed helper with arguments `mcp`, `--workspace`, `.` as a local stdio server. The host starts it automatically. It needs access to the user's identity and storage. The dot selects the helper's starting directory. For a custom Linux session bus, the host may need to forward `DBUS_SESSION_BUS_ADDRESS` to the server. Never put secrets in tool arguments or chat.
 

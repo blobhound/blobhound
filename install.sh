@@ -5,18 +5,19 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: ./install.sh [--agent NAME | --skills-dir DIR | --codex-mcp | --pi-mcp]... [--dry-run]
+Usage: ./install.sh [--agent NAME | --skills-dir DIR | --codex-mcp | --claude-mcp | --pi-mcp]... [--dry-run]
 
 Install or update blobhound for all supported local agents by default.
   --agent NAME       codex, pi, claude, or antigravity (repeatable)
   --codex-mcp        Install for Codex and enable workspace file tools
+  --claude-mcp       Enable workspace file tools in Claude Code (user scope)
   --pi-mcp           Install for Pi and enable workspace file tools
   --skills-dir DIR   Register in another harness's skills directory
   --dry-run          Show destinations without building or writing files
   -h, --help         Show this help
 
 Codex and Pi share ~/.agents/skills. Interactive setup offers key creation,
-hosted storage verification and optional MCP file tools for Codex and Pi.
+hosted storage verification and optional MCP file tools for Codex, Claude Code and Pi.
 Existing keys are left alone. Restart your agent after setup.
 HELP
 }
@@ -37,6 +38,9 @@ dry_run=false
 request_codex=false
 codex_mcp=false
 offer_codex=false
+request_claude=false
+claude_mcp=false
+offer_claude=false
 request_pi=false
 pi_mcp=false
 offer_pi=false
@@ -56,7 +60,7 @@ while (( $# )); do
             case "${2:-}" in
                 codex) offer_codex=true; add_root "$shared" ;;
                 pi) offer_pi=true; add_root "$shared" ;;
-                claude) add_root "$claude" ;;
+                claude) offer_claude=true; add_root "$claude" ;;
                 antigravity) add_root "$antigravity" ;;
                 *) fail 'Expected --agent codex, pi, claude, or antigravity.' ;;
             esac
@@ -66,6 +70,7 @@ while (( $# )); do
             add_root "$2"
             shift 2 ;;
         --codex-mcp) request_codex=true; add_root "$shared"; shift ;;
+        --claude-mcp) request_claude=true; add_root "$claude"; shift ;;
         --pi-mcp) request_pi=true; add_root "$shared"; shift ;;
         --dry-run) dry_run=true; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -76,6 +81,7 @@ if (( ${#roots[@]} == 0 )); then
     roots=("$shared" "$claude" "$antigravity")
     offer_codex=true
     offer_pi=true
+    offer_claude=true
 fi
 
 # Check every destination before updating the shared helper or registering links.
@@ -104,24 +110,35 @@ done
 check_mcp_host() {
     local host=$1 label=$2
     if $dry_run; then
-        printf '%-18s %s mcp --workspace . (ask before upgrades)\n' "$label MCP" "$dest/scripts/blobhound"
+        if [[ $host == claude ]]; then label+=' MCP (user scope)'; else label+=' MCP'; fi
+        printf '%-18s %s mcp --workspace . (ask before upgrades)\n' "$label" "$dest/scripts/blobhound"
     else
         command -v "$host" >/dev/null || fail "Install the $label CLI before using --$host-mcp."
     fi
 }
 if $request_codex; then check_mcp_host codex Codex; fi
+if $request_claude; then check_mcp_host claude "Claude Code"; fi
 if $request_pi; then check_mcp_host pi Pi; fi
 if $dry_run; then exit 0; fi
 
 mkdir -p "$HOME/.local/share"
 stage=$(mktemp -d "$HOME/.local/share/.blobhound.XXXXXXXX")
 pending_passfile=''
+restore_claude=false
 cleanup() {
+    if $restore_claude; then
+        if claude mcp add-json --scope user blobhound - < "$stage/previous.json" >/dev/null; then
+            printf 'Restored the previous Claude Code entry.\n' >&2
+        else
+            printf 'Could not restore Claude Code. Previous entry saved in %s/previous.json\n' "$stage" >&2
+            return
+        fi
+    fi
     # Keep the file if init committed an identity just before interruption.
     if [[ -n $pending_passfile && ! -e $identity && ! -L $identity ]]; then
         rm -f -- "$pending_passfile"
     fi
-    rm -rf -- "$stage"
+    if [[ -n $stage ]]; then rm -rf -- "$stage"; fi
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -151,6 +168,7 @@ if [[ -d $dest ]]; then
 else
     touch "$stage/$marker"
     mv "$stage" "$dest"
+    stage=''
 fi
 for root in "${roots[@]}"; do
     if [[ ! -L $root/blobhound ]]; then
@@ -204,68 +222,53 @@ create_file_identity() {
     saved_passphrase=true
 }
 
-# Inspect just the named server. "pi mcp list" would launch unrelated tools.
-# Only reuse an installer-owned passphrase path for the same helper and identity.
-# Never scan for passphrase files or guess which one is current.
+# Read only the user registration. A status query can start arbitrary servers.
+# Claude Code keeps user settings outside the default skills directory.
+claude_profile="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+legacy_profile="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.config.json"
+if [[ -e $legacy_profile || -L $legacy_profile ]]; then claude_profile=$legacy_profile; fi
+
 mcp_registration() {
-    local host=$1 dir=${PI_CODING_AGENT_DIR:-"$HOME/.pi/agent"} node=node diagnostic
-    if ! command -v node >/dev/null; then node="${XDG_DATA_HOME:-$HOME/.local/share}/pi-node/current/bin/node"; fi
-    case "$dir" in
-        '~') dir=$HOME ;;
-        '~/'*) dir="$HOME/${dir:2}" ;;
+    local host=$1 dir=${PI_CODING_AGENT_DIR:-"$HOME/.pi/agent"} file diagnostic
+    case "$host" in
+        claude) file=$claude_profile ;;
+        pi)
+            case "$dir" in
+                '~') dir=$HOME ;;
+                '~/'*) dir="$HOME/${dir:2}" ;;
+            esac
+            file="$dir/mcp.json" ;;
+        codex)
+            if ! diagnostic=$(codex mcp get blobhound --json 2>&1 >/dev/null); then
+                [[ ${diagnostic##*$'\n'} == "Error: No MCP server named 'blobhound' found." ]] || return 1
+                printf 'absent'
+                return
+            fi
+            codex mcp get blobhound --json 2>/dev/null | "$helper" mcp-registration codex 2>/dev/null
+            return ;;
     esac
-    if [[ $host == pi ]]; then
-        if [[ ! -e $dir/mcp.json && ! -L $dir/mcp.json ]]; then printf 'absent'; return; fi
-        [[ -f $dir/mcp.json && ! -L $dir/mcp.json ]] || return 1
-    elif ! diagnostic=$(codex mcp get blobhound --json 2>&1 >/dev/null); then
-        # A malformed or inaccessible config must never authorize replacement.
-        [[ ${diagnostic##*$'\n'} == "Error: No MCP server named 'blobhound' found." ]] || return 1
-        printf 'absent'
-        return
+    if [[ ! -e $file && ! -L $file ]]; then printf 'absent'; return; fi
+    [[ -f $file && ! -L $file ]] || return 1
+    "$helper" mcp-registration "$host" < "$file" 2>/dev/null
+}
+
+# Claude refuses duplicate names. Upgrade only an approved, recognized user
+# entry, retaining a copy for rollback without copying the rest of the profile.
+register_claude() {
+    local original=$1
+    shift
+    if [[ $original != absent ]]; then
+        [[ $(mcp_registration claude) == "$original" ]] || fail 'Claude Code settings changed. Rerun setup.'
+        # A fresh install moved the staging directory into place.
+        if [[ -z $stage ]]; then stage=$(mktemp -d "$HOME/.local/share/.blobhound.XXXXXXXX"); fi
+        "$helper" mcp-registration claude --previous < "$claude_profile" > "$stage/previous.json" ||
+            fail 'Cannot safely save the existing Claude Code entry.'
+        claude mcp remove --scope user blobhound </dev/null >/dev/null || fail 'Could not remove the existing Claude Code entry.'
+        restore_claude=true
     fi
-    if ! command -v "$node" >/dev/null; then
-        printf '      Node.js is needed to inspect this existing MCP configuration.\n' >&2
-        return 1
-    fi
-    {
-        if [[ $host == pi ]]; then cat "$dir/mcp.json"; else codex mcp get blobhound --json; fi
-    } 2>/dev/null | "$node" -e '
-        const fs = require("node:fs"), path = require("node:path");
-        const [host, helper, identity, dir, s3] = process.argv.slice(1);
-        const text = fs.readFileSync(0, "utf8").replace(/^\uFEFF/, "");
-        function inspect() {
-            const doc = JSON.parse(text);
-            const entry = host === "pi" ? doc.mcpServers?.blobhound : doc;
-            if (entry === undefined) return "absent";
-            const t = host === "pi" ? entry : entry.transport;
-            if (entry.enabled === false || !t?.command || path.normalize(t.command) !== path.normalize(helper) || t.cwd ||
-                entry.disabled_tools?.length || entry.enabled_tools || entry.toolExposure ||
-                (entry.exposure && entry.exposure !== "direct" && entry.exposure !== "codemode")) return "existing";
-            const args = JSON.stringify(t.args);
-            let mode = args === JSON.stringify(["mcp"]) ? "legacy" :
-                args === JSON.stringify(["mcp", "--workspace", "."]) ? "workspace" : "existing";
-            const env = t.env || {};
-            const config = process.platform === "darwin" ? path.join(process.env.HOME, "Library/Application Support")
-                : env.XDG_CONFIG_HOME || path.join(process.env.HOME, ".config");
-            const normalize = value => path.resolve(value);
-            if (normalize(env.BLOBHOUND_IDENTITY || path.join(config, "blobhound/identity")) !== normalize(identity) ||
-                t.env_vars?.length || Object.keys(env).some(k => !["DBUS_SESSION_BUS_ADDRESS","XDG_CONFIG_HOME",
-                    "BLOBHOUND_IDENTITY","BLOBHOUND_PASSPHRASE_FILE","BLOBHOUND_STORAGE"].includes(k))) return "existing";
-            if (env.BLOBHOUND_STORAGE && env.BLOBHOUND_STORAGE !== (s3 === "true" ? "s3" : "hosted")) return "existing";
-            if (mode === "workspace" && s3 === "true" && !env.BLOBHOUND_STORAGE) mode = "storage";
-            const file = env.BLOBHOUND_PASSPHRASE_FILE;
-            if (!file || mode === "existing") return mode;
-            if (!path.isAbsolute(file) || file.split("/").includes("..") ||
-                normalize(path.dirname(file)) !== normalize(dir) ||
-                !/^passphrase\.[A-Za-z0-9]{8}$/.test(path.basename(file))) return "existing";
-            let stat;
-            try { stat = fs.lstatSync(file); }
-            catch (error) { if (error.code === "ENOENT") return mode; throw error; }
-            if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077)) return "existing";
-            return mode+"|"+file;
-        }
-        process.stdout.write(inspect());
-    ' -- "$host" "$helper" "$identity" "$HOME/.local/state/blobhound" "$s3" 2>/dev/null
+    claude "$@" </dev/null >/dev/null || fail 'Skill installed, but Claude Code MCP registration failed.'
+    restore_claude=false
+    claude_mcp=true
 }
 
 configure_mcp() {
@@ -287,8 +290,12 @@ configure_mcp() {
         # An older registration cannot unlock a newly created identity.
         candidate=$registration
         if [[ $keys == existing && $candidate != *'|'* ]]; then
-            if [[ $host == pi ]]; then other=codex; else other=pi; fi
-            candidate=$(mcp_registration "$other" 2>/dev/null) || candidate=absent
+            # The helper only returns installer-owned paths for this identity.
+            for other in pi codex claude; do
+                [[ $other != "$host" ]] || continue
+                candidate=$(mcp_registration "$other" 2>/dev/null) || candidate=absent
+                if [[ $candidate == *'|'* ]]; then break; fi
+            done
         fi
         if [[ $keys != existing || $candidate != *'|'* ]]; then
             printf '      %s MCP setup skipped. This encrypted identity requires a private BLOBHOUND_PASSPHRASE_FILE.\n' "$label" >&2
@@ -301,10 +308,14 @@ configure_mcp() {
     fi
     if [[ $mode == workspace && $saved_passphrase == false && ( -z $passfile || $registration == "workspace|$passfile" ) ]]; then
         printf '      Keeping your existing blobhound MCP configuration in %s.\n' "$label"
+        if [[ $host == claude ]]; then claude_mcp=true; fi
         return 0
     fi
     printf '\n      %s can search your storage, upload and update project files, and download new files.\n' "$label"
     printf '      The helper uses the folder where the agent starts it. Deletion requires confirmation.\n'
+    if [[ $host == claude ]]; then
+        printf '      Claude Code will use this server across your trusted projects (user scope).\n'
+    fi
     if [[ $mode != absent ]]; then
         if ! $interactive; then
             fail "Existing $label MCP entry unchanged. Rerun setup in a terminal to approve the update."
@@ -325,20 +336,26 @@ configure_mcp() {
     fi
     args=(mcp add blobhound)
     if [[ $host == pi ]]; then args+=(--exposure direct); fi
+    if [[ $host == claude ]]; then args+=(--scope user --transport stdio); fi
     # Pin the backend even if the host filters the S3 environment. The
     # helper must fail on missing credentials instead of using hosted storage.
     if $s3; then args+=(--env BLOBHOUND_STORAGE=s3); fi
     local BLOBHOUND_PASSPHRASE_FILE=$passfile
     for var in DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME BLOBHOUND_IDENTITY BLOBHOUND_PASSPHRASE_FILE; do
         [[ -n ${!var:-} ]] || continue
-        # Pi interprets some strings as commands or variable references.
-        if [[ $host == pi && ( ${!var} == '!'* || ${!var} == *'${'* ) ]]; then
-            fail "Pi cannot safely store the literal value of $var."
+        # Pi interprets some strings as commands. Pi and Claude can expand variables.
+        if [[ ( $host == pi && ${!var} == '!'* ) || ( $host != codex && ${!var} == *'${'* ) ]]; then
+            fail "$label cannot safely store the literal value of $var."
         fi
         args+=(--env "$var=${!var}")
     done
-    "$host" "${args[@]}" -- "$helper" mcp --workspace . || fail "Skill installed, but $label MCP registration failed."
-    if [[ $host == pi ]]; then pi_mcp=true; else codex_mcp=true; fi
+    args+=(-- "$helper" mcp --workspace .)
+    if [[ $host == claude ]]; then
+        register_claude "$registration" "${args[@]}"
+    else
+        "$host" "${args[@]}" || fail "Skill installed, but $label MCP registration failed."
+        if [[ $host == pi ]]; then pi_mcp=true; else codex_mcp=true; fi
+    fi
 }
 
 # Show copyable commands even when the install path contains spaces.
@@ -402,6 +419,9 @@ fi
 if $request_pi || { $interactive && $offer_pi && [[ $keys == created || $keys == existing ]] && command -v pi >/dev/null; }; then
     configure_mcp pi Pi "$request_pi"
 fi
+if $request_claude || { $interactive && $offer_claude && [[ $keys == created || $keys == existing ]] && command -v claude >/dev/null; }; then
+    configure_mcp claude "Claude Code" "$request_claude"
+fi
 verified=false
 if [[ $keys == created ]] && ! $s3 && confirm 'Verify your email now for free hosted storage?'; then
     if "$helper" verify; then verified=true; fi
@@ -450,6 +470,9 @@ fi
 printf '\n  🐾  %s3. Restart your agent%s\n' "$bold" "$reset"
 if $codex_mcp; then
     printf '      Codex starts enabled MCP servers automatically. Check /mcp in Codex.\n'
+fi
+if $claude_mcp; then
+    printf '      Start Claude Code in a trusted project folder. Check blobhound with /mcp.\n'
 fi
 if $pi_mcp; then
     printf '      In Pi, run /reload and check /mcp for blobhound.\n'

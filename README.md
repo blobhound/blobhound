@@ -50,7 +50,9 @@ curl -fsSL https://blobhound.ai/install.sh | bash
 
 **New to blobhound?** Enter **`y`** when the installer offers to create your first keys. These keys form your blobhound identity. By default, blobhound stores them in your **OS keyring** so your local agents can use the same identity.
 
-**Using Codex or Pi?** Enable MCP file tools during setup. If you previously enabled listing only, accept the upgrade to use the other tools. Restart Codex or run `/reload` in Pi. Open a trusted project folder and ask your agent to save, find or download a file. The agent starts blobhound automatically.
+**Using Codex, Claude Code or Pi?** When setup offers MCP file tools, choose which agents can use them. If you previously enabled listing only, you can approve an upgrade. Restart Codex or Claude Code, or run `/reload` in Pi. Open a trusted project folder and check `/mcp`.
+
+**In Claude Code**, setup adds blobhound to your user profile so it’s available across trusted projects. Try asking Claude to find a file you saved with Codex and download it into the current folder. A project’s own blobhound configuration can take precedence.
 
 <details>
 <summary><strong>What can the MCP tools access?</strong></summary>

@@ -133,7 +133,7 @@ func fieldFlags(f *pflag.FlagSet, m *client.Fields) {
 func run(ctx context.Context, args []string) error {
 	root := &cobra.Command{
 		Use:           "blobhound",
-		Version:       "0.0.1",
+		Version:       "0.0.2",
 		Short:         "Save encrypted files and find them by description",
 		SilenceErrors: true, SilenceUsage: true,
 	}
@@ -159,7 +159,7 @@ Free cloud storage from blobhound
 	})
 	root.CompletionOptions.DisableDefaultCmd = true
 	addTelemetry(root)
-	root.AddCommand(mcpCommand())
+	root.AddCommand(mcpCommand(), mcpRegistrationCommand())
 	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return errors.New("invalid flags, see command help") })
 	for name, help := range map[string]string{
 		"init":    "Create your first keys (OS keyring by default)",

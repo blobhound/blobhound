@@ -23,3 +23,7 @@ func openRegularFile(dir *os.Root, base string, before os.FileInfo) (*os.File, e
 	}
 	return f, nil
 }
+
+func ownsPassfile(st os.FileInfo) bool {
+	return int(st.Sys().(*syscall.Stat_t).Uid) == os.Getuid()
+}

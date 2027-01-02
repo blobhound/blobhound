@@ -119,9 +119,8 @@ SH
     for tool in bash dirname mkdir mktemp readlink install mv rm; do
         ln -s "$(command -v "$tool")" "$work/no-node/$tool"
     done
-    if PATH="$work/no-node:$work/codex-bin" XDG_DATA_HOME="$HOME/.local/share" \
-        "$installer" --codex-mcp </dev/null > log 2>&1; then exit 1; fi
-    grep -q 'Node.js is needed' log
+    PATH="$work/no-node:$work/codex-bin" "$installer" --codex-mcp </dev/null > log
+    grep -q 'Keeping your existing blobhound MCP' log
     cmp expected "$HOME/registered"
     if BLOBHOUND_STORAGE=s3 "$installer" --codex-mcp </dev/null > log 2>&1; then exit 1; fi
     grep -q 'approve the update' log
@@ -167,6 +166,111 @@ SH
     if "$installer" --pi-mcp </dev/null > log 2>&1; then exit 1; fi
     grep -q 'Cannot safely read Pi' log
     grep -Fxq '{invalid' "$PI_CODING_AGENT_DIR/mcp.json"
+)
+
+# Claude's status command can launch an existing server. Only add, remove
+# and restore a user-scoped entry. Keep the real profile out of this test.
+(
+    export HOME="$work/Claude Home" CLAUDE_CONFIG_DIR="$work/Claude profile"
+    export XDG_CONFIG_HOME="$HOME/.config" DBUS_SESSION_BUS_ADDRESS="unix:path=$work/session"
+    mkdir -p "$HOME" "$work/claude-bin"
+    helper="$HOME/.local/share/blobhound/scripts/blobhound"
+    profile="$CLAUDE_CONFIG_DIR/.claude.json"
+    cat > "$work/claude-bin/claude" <<'SH'
+#!/usr/bin/env bash
+set -eu
+profile="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+case "$*" in
+    'mcp add blobhound --scope user --transport stdio '*)
+        [[ ${FAIL_ADD:-} != yes ]] || exit 1
+        printf '%s\n' "$@" > "$HOME/added"
+        printf '{"mcpServers":{"blobhound":{"type":"stdio","command":"%s/.local/share/blobhound/scripts/blobhound","args":["mcp","--workspace","."]}}}\n' "$HOME" > "$profile" ;;
+    'mcp remove --scope user blobhound') mv "$profile" "$HOME/removed" ;;
+    'mcp add-json --scope user blobhound -') cat > "$HOME/rollback" ;;
+    *) touch "$HOME/unexpected"; exit 1 ;;
+esac
+SH
+    chmod +x "$work/claude-bin/claude"
+    export PATH="$work/claude-bin:$work/codex-bin:$PATH"
+    "$installer" --claude-mcp --dry-run > plan
+    grep -Fq 'Claude Code MCP (user scope)' plan
+    grep -Fq "$CLAUDE_CONFIG_DIR/skills/blobhound" plan
+    "$installer" --codex-mcp --claude-mcp --pi-mcp --dry-run > plan
+    [[ $(grep -c '^Skill link' plan) == 2 && $(grep -c 'mcp --workspace' plan) == 3 ]]
+    [[ ! -e $HOME/.local && ! -e $CLAUDE_CONFIG_DIR ]]
+    if PATH="$work/no-node" "$installer" --claude-mcp </dev/null > log 2>&1; then exit 1; fi
+    grep -Fq 'Install the Claude Code CLI' log
+    [[ ! -e $HOME/.local ]]
+    "$installer" --agent claude </dev/null > log
+    [[ $CLAUDE_CONFIG_DIR/skills/blobhound/scripts/blobhound -ef $helper && ! -e $HOME/added ]]
+    [[ ! -e $HOME/.agents && ! -e $HOME/.gemini && ! -e $HOME/.claude ]]
+    "$installer" --claude-mcp </dev/null > log
+    grep -q 'Start Claude Code.*/mcp' log
+    printf '%s\n' mcp add blobhound --scope user --transport stdio --env "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" \
+        --env "XDG_CONFIG_HOME=$XDG_CONFIG_HOME" -- "$helper" mcp --workspace . > expected
+    cmp expected "$HOME/added"
+    mv "$HOME/added" "$HOME/first"
+    PATH="$work/no-node:$work/claude-bin" "$installer" --claude-mcp </dev/null > log
+    grep -q 'Keeping your existing blobhound MCP configuration in Claude Code' log
+    [[ ! -e $HOME/added && ! -e $HOME/removed ]]
+    printf '{"mcpServers":{"blobhound":{"command":"/custom","env":{"SECRET":"keep-private"}}}}' > "$profile"
+    "$installer" --claude-mcp </dev/null > log
+    grep -q 'Keeping your existing' log
+    grep -q 'keep-private' "$profile"
+    if grep -q 'keep-private' log; then exit 1; fi
+    printf '{invalid' > "$profile"
+    if "$installer" --claude-mcp </dev/null > log 2>&1; then exit 1; fi
+    grep -q 'Cannot safely read Claude Code' log
+    grep -Fxq '{invalid' "$profile"
+    mv "$profile" "$HOME/malformed"
+    ln -s "$HOME/malformed" "$profile"
+    if "$installer" --claude-mcp </dev/null > log 2>&1; then exit 1; fi
+    unlink "$profile"
+    unset CLAUDE_CONFIG_DIR
+    profile="$HOME/.claude.json"
+    legacy=$(printf '{"type":"stdio","command":"%s","args":["mcp"]}' "$helper")
+    printf '{"unrelated":"keep-private","mcpServers":{"blobhound":%s}}' "$legacy" > "$profile"
+    if "$installer" --claude-mcp </dev/null > log 2>&1; then exit 1; fi
+    grep -Fq 'approve the update' log
+    [[ ! -e $HOME/removed && ! -e $HOME/added ]]
+    mkdir -p "$XDG_CONFIG_HOME/blobhound"
+    touch "$XDG_CONFIG_HOME/blobhound/identity"
+    run_claude() {
+        local command="bash '$installer'"
+        if [[ ${1:-} != all ]]; then command+=' --agent claude'; fi
+        if [[ $OSTYPE == darwin* ]]; then
+            script -q /dev/null bash -c "$command"
+        else
+            SHELL=/bin/bash script -qec "$command" /dev/null
+        fi
+    }
+    printf 'n\n' | run_claude > log
+    grep -q 'Upgrade blobhound MCP in Claude Code' log
+    [[ ! -e $HOME/removed && ! -e $HOME/added ]]
+    if printf 'y\n' | FAIL_ADD=yes run_claude > log; then exit 1; fi
+    grep -q 'Restored the previous Claude Code entry' log
+    [[ $(cat "$HOME/rollback") == "$legacy" ]]
+    mv "$HOME/removed" "$profile"
+    printf 'y\n' | run_claude > log
+    cmp expected "$HOME/added"
+    mv "$profile" "$HOME/upgraded"
+    mv "$HOME/added" "$HOME/last"
+    printf 'n\n' | run_claude > log
+    grep -Fq 'Enable blobhound MCP file tools in Claude Code' log
+    [[ ! -e $HOME/added && ! -e $profile ]]
+    # Default interactive setup with only Claude Code available.
+    for tool in script grep ln; do
+        ln -s "$(command -v "$tool")" "$work/no-node/$tool"
+    done
+    printf 'y\n' | PATH="$work/claude-bin:$work/no-node" run_claude all > log
+    grep -Fq 'Enable blobhound MCP file tools in Claude Code' log
+    cmp expected "$HOME/added"
+    mv "$profile" "$HOME/default"
+    AWS_SECRET_ACCESS_KEY=never-persist AWS_SESSION_TOKEN=never-persist BLOBHOUND_STORAGE=s3 \
+        "$installer" --claude-mcp </dev/null > log
+    grep -Fxq 'BLOBHOUND_STORAGE=s3' "$HOME/added"
+    if grep -q 'never-persist' log "$HOME/added"; then exit 1; fi
+    [[ ! -e $HOME/unexpected && ! -e $HOME/registered && ! -e .mcp.json ]]
 )
 
 # Run the piped release script in a real terminal, with a local archive and
@@ -286,11 +390,8 @@ if [[ $1 == mcp && $2 == add && $3 == blobhound ]]; then
     exit
 fi
 [[ $* == 'mcp get blobhound --json' ]]
-node -e '
-    const env = {XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, BLOBHOUND_PASSPHRASE_FILE: process.env.SAVED_PATH};
-    const command = process.env.HOME + "/.local/share/blobhound/scripts/blobhound";
-    console.log(JSON.stringify({enabled:true, transport:{type:"stdio", command, args:["mcp"], env}}));
-'
+printf '{"enabled":true,"transport":{"type":"stdio","command":"%s","args":["mcp"],"env":{"XDG_CONFIG_HOME":"%s","BLOBHOUND_PASSPHRASE_FILE":"%s"}}}\n' \
+    "$HOME/.local/share/blobhound/scripts/blobhound" "$XDG_CONFIG_HOME" "$SAVED_PATH"
 SH
         chmod +x "$work/pi-bin/codex"
         export PATH="$work/pi-bin:$PATH" SAVED_PATH="${files[0]}"
@@ -298,6 +399,14 @@ SH
         grep -q 'Enable blobhound MCP file tools in Pi' log
         grep -Fxq "BLOBHOUND_PASSPHRASE_FILE=${files[0]}" "$HOME/pi-registration"
         if grep -q 'short' "$HOME/pi-registration"; then exit 1; fi
+
+        # Claude can use the same private path via Pi without starting Codex.
+        mkdir -p "$HOME/.pi/agent"
+        printf '{"mcpServers":{"blobhound":{"command":"%s","args":["mcp","--workspace","."],"env":{"BLOBHOUND_PASSPHRASE_FILE":"%s"}}}}' \
+            "$HOME/.local/share/blobhound/scripts/blobhound" "${files[0]}" > "$HOME/.pi/agent/mcp.json"
+        PATH="$work/claude-bin:$work/codex-bin:$PATH" "$installer" --claude-mcp </dev/null > log
+        grep -Fxq "BLOBHOUND_PASSPHRASE_FILE=${files[0]}" "$HOME/added"
+        if grep -q 'short' "$HOME/added" log; then exit 1; fi
 
         # Updating an existing list-only registration needs explicit consent.
         if "$installer" --codex-mcp </dev/null > log 2>&1; then exit 1; fi
