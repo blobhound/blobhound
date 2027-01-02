@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	filippo.io/age v1.4.0
 	github.com/aws/aws-sdk-go-v2 v1.51.2
-	github.com/godbus/dbus/v5 v5.2.2
+	github.com/godbus/dbus/v5 v5.2.4
 	github.com/google/go-cmp v0.7.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/spf13/cobra v1.10.2
