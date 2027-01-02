@@ -55,9 +55,9 @@ curl -fsSL https://blobhound.ai/install.sh | bash
 <details>
 <summary><strong>What can the MCP tools access?</strong></summary>
 
-Your agent can search your storage, list files, inspect details and browse versions. For uploads and updates it can read individual files in the folder where it starts blobhound. Downloads create new private files there. Use a project folder and keep secrets outside it. Hidden paths, links and paths outside the project are blocked.
+Your agent can search your storage, list files, inspect details and browse versions. For uploads and updates it can read individual files in the folder where it starts blobhound. Downloads create new private files there. Use a dedicated project folder. Keep secrets outside it. Hidden paths, links and paths outside the project are blocked.
 
-Deleting a stored version requires a confirmation form. If your agent can’t show the form, you can delete that version in your terminal. Setup, key backups and recovery stay in your terminal.
+Deleting a stored version through MCP requires a confirmation form. If your agent can’t show the form, you can delete that version in your terminal. Setup, key backups and recovery stay in your terminal.
 
 </details>
 
@@ -140,9 +140,21 @@ export AWS_REGION=us-east-1
 
 Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` privately through your environment or secret manager. Include `AWS_SESSION_TOKEN` for temporary credentials. **Never paste credentials into chat.** Use dedicated credentials limited to this bucket. For providers that put the bucket name in the hostname, set `BLOBHOUND_S3_STYLE=virtual` and keep the bucket name out of the endpoint above.
 
+**Using Codex MCP?** Run setup with your bucket settings active and approve the S3 update if prompted. In `~/.codex/config.toml`, add these names to `env_vars` under `[mcp_servers.blobhound]`. Include optional names only when you use them. Keep credential values in your environment.
+
+```toml
+env_vars = [
+  "BLOBHOUND_S3_ENDPOINT", "BLOBHOUND_S3_BUCKET", "AWS_REGION",
+  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+  "BLOBHOUND_S3_STYLE", "AWS_SESSION_TOKEN" # optional
+]
+```
+
+The installer sets `BLOBHOUND_STORAGE=s3` for the helper so missing credentials stop file operations. If you manage the MCP entry yourself, check that it selects S3 before you upload.
+
 Restart your agent with those settings. Your device encrypts the file and sends it directly to your bucket. Your credentials stay out of blobhound’s hosted service. Use the same bucket and keys on every device.
 
-Switching storage changes where you save and search. Files stay where you saved them. To switch back to free cloud storage, set `BLOBHOUND_STORAGE=hosted` and restart your agent.
+Switching storage changes where you save and search. Files stay where you saved them. To switch back to free cloud storage, set `BLOBHOUND_STORAGE=hosted` in the shell and any MCP registration that sets it, then restart your agent.
 
 </details>
 
@@ -294,7 +306,7 @@ Install blobhound on the new computer, **skip key creation**, then ask your agen
 <details>
 <summary>🔑 <strong>Export and restore your keys from the terminal</strong></summary>
 
-On your current computer, run this command and choose a long, unique passphrase when prompted.
+On your current computer, run this command and choose a long, unique passphrase when prompted. Older helpers require at least 16 bytes. Update the helper on the receiving computer before restoring a backup made with a shorter passphrase.
 
 ```sh
 (umask 077 && set -C && "$HOME/.local/share/blobhound/scripts/blobhound" export > blobhound-backup.age)

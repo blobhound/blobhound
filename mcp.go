@@ -68,8 +68,10 @@ func newMCPServer(version string, root *os.Root) *mcp.Server {
 		addFileTool(s, f, read, "search", "Find current files by meaning, keywords or filters on this device. Searches names, descriptions and tags, never file contents.", mcpSearch)
 		addFileTool(s, f, read, "inspect", "Verify and decrypt the metadata of one exact version.", mcpInspect)
 		addFileTool(s, f, read, "versions", "List versions newest first by file ID or version ID. Pass next as after to continue.", mcpVersions)
-		addFileTool(s, f, create, "put", "Encrypt and upload one new workspace file up to 16 MiB. Use update for changes to a saved file.", f.put)
-		addFileTool(s, f, change, "update", "Save an edited workspace file as a new version of the exact ID you edited. Omitted metadata is inherited. Never retry a stale version automatically.", f.update)
+		if supportsMCPUploads {
+			addFileTool(s, f, create, "put", "Encrypt and upload one new workspace file up to 16 MiB. Use update for changes to a saved file.", f.put)
+			addFileTool(s, f, change, "update", "Save an edited workspace file as a new version of the exact ID you edited. Omitted metadata is inherited. Never retry a stale version automatically.", f.update)
+		}
 		addFileTool(s, f, create, "get", "Verify and decrypt one version to a new workspace file. Returns the relative path, never the file contents.", f.get)
 		mcp.AddTool(s, &mcp.Tool{
 			Name: "delete", Annotations: change,
@@ -110,21 +112,25 @@ func addFileTool[In, Out any](s *mcp.Server, f *fileTools, hints *mcp.ToolAnnota
 }
 
 type listArgs struct {
-	Limit *int   `json:"limit,omitempty" jsonschema:"Number of files per page (1 to 100, default 50)."`
+	Limit *int   `json:"limit,omitempty" jsonschema:"Page size (1 to 100, default 50)."`
 	After string `json:"after,omitempty" jsonschema:"Cursor from the previous page."`
 }
 
-func (a listArgs) pageSize() (int, error) {
+func (a listArgs) pageSize(kind string) (int, error) {
 	if a.After != "" && !api.ValidID(a.After) {
-		return 0, errors.New("invalid list cursor")
+		return 0, fmt.Errorf("invalid %s cursor", kind)
 	}
-	if a.Limit == nil {
-		return 50, nil
+	return mcpLimit(a.Limit, 50)
+}
+
+func mcpLimit(limit *int, fallback int) (int, error) {
+	if limit == nil {
+		return fallback, nil
 	}
-	if *a.Limit < 1 || *a.Limit > api.MaxResults {
+	if *limit < 1 || *limit > api.MaxResults {
 		return 0, errors.New("limit must be 1 to 100")
 	}
-	return *a.Limit, nil
+	return *limit, nil
 }
 
 // Keep list's deliberately limited metadata contract, including in full mode.
@@ -140,7 +146,7 @@ type listPage struct {
 }
 
 func mcpList(ctx context.Context, _ *mcp.CallToolRequest, args listArgs) (listPage, error) {
-	limit, err := args.pageSize()
+	limit, err := args.pageSize("list")
 	if err != nil {
 		return listPage{}, err
 	}
@@ -168,12 +174,22 @@ type versionsArgs struct {
 	ID string `json:"id" jsonschema:"Stable file ID or any retained version ID."`
 }
 
-func mcpSearch(ctx context.Context, _ *mcp.CallToolRequest, args client.SearchOptions) (client.Results, error) {
+type searchArgs struct {
+	client.SearchOptions
+	Limit *int `json:"limit,omitempty" jsonschema:"Maximum number of matches (1 to 100, default 10)."`
+}
+
+func mcpSearch(ctx context.Context, _ *mcp.CallToolRequest, args searchArgs) (client.Results, error) {
+	limit, err := mcpLimit(args.Limit, 10)
+	if err != nil {
+		return client.Results{}, err
+	}
 	c, err := storageClient(ctx, false)
 	if err != nil {
 		return client.Results{}, err
 	}
-	return c.Search(ctx, args)
+	args.SearchOptions.Limit = limit
+	return c.Search(ctx, args.SearchOptions)
 }
 
 func mcpInspect(ctx context.Context, _ *mcp.CallToolRequest, args idArgs) (client.Item, error) {
@@ -185,7 +201,7 @@ func mcpInspect(ctx context.Context, _ *mcp.CallToolRequest, args idArgs) (clien
 }
 
 func mcpVersions(ctx context.Context, _ *mcp.CallToolRequest, args versionsArgs) (client.Results, error) {
-	limit, err := args.pageSize()
+	limit, err := args.pageSize("version")
 	if err != nil {
 		return client.Results{}, err
 	}
@@ -292,6 +308,14 @@ type deleteApproval struct {
 	expires     time.Time
 }
 
+func (f *fileTools) consumeApproval(req *mcp.CallToolRequest, id string) bool {
+	p := f.pending
+	f.pending = deleteApproval{}
+	reply, ok := req.Params.InputResponses[p.request].(*mcp.ElicitResult)
+	return p.session == req.Session && p.id == id && time.Now().Before(p.expires) &&
+		ok && reply != nil && reply.Action == "accept" && reply.Content["delete"] == true
+}
+
 func (f *fileTools) deleteVersion(ctx context.Context, req *mcp.CallToolRequest, args idArgs) (*mcp.CallToolResult, deleteResult, error) {
 	var empty deleteResult
 	if err := f.acquire(ctx); err != nil {
@@ -305,11 +329,15 @@ func (f *fileTools) deleteVersion(ctx context.Context, req *mcp.CallToolRequest,
 	if !api.ValidID(args.ID) {
 		return nil, empty, errors.New("invalid object ID")
 	}
+	confirming := len(req.Params.InputResponses) > 0
+	if confirming && !f.consumeApproval(req, args.ID) {
+		return nil, empty, errors.New("deletion was not confirmed")
+	}
 	c, err := storageClient(ctx, false)
 	if err != nil {
 		return nil, empty, errors.New(diagnostic(err))
 	}
-	if len(req.Params.InputResponses) == 0 {
+	if !confirming {
 		item, err := c.Inspect(ctx, args.ID)
 		if err != nil {
 			return nil, empty, errors.New(diagnostic(err))
@@ -323,13 +351,6 @@ func (f *fileTools) deleteVersion(ctx context.Context, req *mcp.CallToolRequest,
 		}
 		f.pending = deleteApproval{req.Session, item.ID, rand.Text(), time.Now().Add(5 * time.Minute)}
 		return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{f.pending.request: prompt}}, empty, nil
-	}
-	p := f.pending
-	f.pending = deleteApproval{}
-	reply, ok := req.Params.InputResponses[p.request].(*mcp.ElicitResult)
-	if p.session != req.Session || p.id != args.ID || !time.Now().Before(p.expires) || !ok || reply == nil ||
-		reply.Action != "accept" || reply.Content["delete"] != true {
-		return nil, empty, errors.New("deletion was not confirmed")
 	}
 	if err := c.Delete(ctx, args.ID); err != nil {
 		return nil, empty, errors.New(diagnostic(err))

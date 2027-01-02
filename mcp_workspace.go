@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -30,32 +29,56 @@ func (f *fileTools) parent(name string) (*os.Root, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	for _, broad := range []string{home, string(os.PathSeparator)} {
+	if !filepath.IsAbs(home) {
+		return nil, "", errWorkspace
+	}
+	for broad := filepath.Clean(home); ; broad = filepath.Dir(broad) {
 		if st, err := os.Stat(broad); err == nil && os.SameFile(current, st) {
 			return nil, "", errors.New("start the agent in a project folder to transfer files")
 		}
-	}
-	dir, base := path.Split(name)
-	prefix := ""
-	for part := range strings.SplitSeq(name, "/") {
-		if strings.HasPrefix(part, ".") {
-			return nil, "", errWorkspace
-		}
-		prefix += part
-		if prefix == name {
+		if filepath.Dir(broad) == broad {
 			break
 		}
-		st, err := f.root.Lstat(prefix)
-		if err != nil || !st.IsDir() {
-			return nil, "", errWorkspace
-		}
-		prefix += "/"
 	}
-	parent, err := f.root.OpenRoot(path.Clean(dir))
+	if strings.HasPrefix(name, ".") || strings.Contains(name, "/.") {
+		return nil, "", errWorkspace
+	}
+	parent, err := f.root.OpenRoot(".")
 	if err != nil {
 		return nil, "", errWorkspace
 	}
-	return parent, base, nil
+	for {
+		part, rest, more := strings.Cut(name, "/")
+		if !more {
+			return parent, part, nil
+		}
+		before, err := parent.Lstat(part)
+		if err != nil || !before.IsDir() {
+			_ = parent.Close()
+			return nil, "", errWorkspace
+		}
+		next, err := openCheckedDirectory(parent, part, before)
+		_ = parent.Close()
+		if err != nil {
+			return nil, "", err
+		}
+		parent, name = next, rest
+	}
+}
+
+// OpenRoot can follow a relative symlink inside the root. Bind every
+// component to the directory we inspected before resolving the next one.
+func openCheckedDirectory(parent *os.Root, part string, before os.FileInfo) (*os.Root, error) {
+	next, err := parent.OpenRoot(part)
+	if err != nil {
+		return nil, errWorkspace
+	}
+	opened, err := next.Stat(".")
+	if err != nil || !os.SameFile(before, opened) {
+		_ = next.Close()
+		return nil, errWorkspace
+	}
+	return next, nil
 }
 
 func (f *fileTools) openSource(name string) (*os.File, error) {

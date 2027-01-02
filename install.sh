@@ -34,8 +34,10 @@ claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
 antigravity="$HOME/.gemini/config/skills"
 roots=()
 dry_run=false
+request_codex=false
 codex_mcp=false
 offer_codex=false
+request_pi=false
 pi_mcp=false
 offer_pi=false
 add_root() {
@@ -63,8 +65,8 @@ while (( $# )); do
             [[ -n ${2:-} && $2 != -* ]] || fail 'Expected --skills-dir DIR.'
             add_root "$2"
             shift 2 ;;
-        --codex-mcp) codex_mcp=true; add_root "$shared"; shift ;;
-        --pi-mcp) pi_mcp=true; add_root "$shared"; shift ;;
+        --codex-mcp) request_codex=true; add_root "$shared"; shift ;;
+        --pi-mcp) request_pi=true; add_root "$shared"; shift ;;
         --dry-run) dry_run=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) fail "Unknown option $1. Run with --help." ;;
@@ -107,13 +109,24 @@ check_mcp_host() {
         command -v "$host" >/dev/null || fail "Install the $label CLI before using --$host-mcp."
     fi
 }
-if $codex_mcp; then check_mcp_host codex Codex; fi
-if $pi_mcp; then check_mcp_host pi Pi; fi
+if $request_codex; then check_mcp_host codex Codex; fi
+if $request_pi; then check_mcp_host pi Pi; fi
 if $dry_run; then exit 0; fi
 
 mkdir -p "$HOME/.local/share"
 stage=$(mktemp -d "$HOME/.local/share/.blobhound.XXXXXXXX")
-trap 'rm -rf -- "$stage"' EXIT
+pending_passfile=''
+cleanup() {
+    # Keep the file if init committed an identity just before interruption.
+    if [[ -n $pending_passfile && ! -e $identity && ! -L $identity ]]; then
+        rm -f -- "$pending_passfile"
+    fi
+    rm -rf -- "$stage"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 mkdir "$stage/agents" "$stage/scripts"
 install -m 600 "$src/skills/blobhound/SKILL.md" "$stage/SKILL.md"
 install -m 600 "$src/skills/blobhound/agents/openai.yaml" "$stage/agents/openai.yaml"
@@ -157,7 +170,11 @@ confirm() {
 # The MCP process has no terminal. Only store a passphrase with explicit
 # consent, separately from the identity, and never put it on a command line.
 create_file_identity() {
-    local dir="$HOME/.local/state/blobhound" passfile first second
+    local dir="$HOME/.local/state/blobhound" first second
+    if [[ -L $dir || -L $HOME/.local/state ]]; then
+        printf '      Cannot save a passphrase through a symlinked state directory.\n' >&2
+        return 1
+    fi
     printf '\n      Without a keyring, blobhound can encrypt your keys with a passphrase.\n'
     printf '      For automatic access, it will save the passphrase in plain text in a private file under %s.\n' "$dir"
     printf '      Anyone who can read both files can use your keys.\n'
@@ -176,17 +193,13 @@ create_file_identity() {
         printf '      Passphrases do not match. Try again.\n'
     done
     mkdir -p "$dir" || return 1
-    passfile=$(mktemp "$dir/passphrase.XXXXXXXX") || return 1
-    if ! printf '%s\n' "$first" > "$passfile"; then
-        rm -- "$passfile"
-        return 1
-    fi
+    [[ -d $dir && -O $dir && ! -L $dir ]] || return 1
+    pending_passfile=$(mktemp "$dir/passphrase.XXXXXXXX") || return 1
+    printf '%s\n' "$first" > "$pending_passfile" || return 1
     unset first second
-    if ! BLOBHOUND_IDENTITY_MODE=file BLOBHOUND_PASSPHRASE_FILE="$passfile" "$helper" init >/dev/null; then
-        rm -- "$passfile"
-        return 1
-    fi
-    export BLOBHOUND_PASSPHRASE_FILE="$passfile"
+    BLOBHOUND_IDENTITY_MODE=file BLOBHOUND_PASSPHRASE_FILE="$pending_passfile" "$helper" init >/dev/null || return 1
+    export BLOBHOUND_PASSPHRASE_FILE="$pending_passfile"
+    pending_passfile=''
     storage='a passphrase-encrypted file'
     saved_passphrase=true
 }
@@ -195,7 +208,7 @@ create_file_identity() {
 # Only reuse an installer-owned passphrase path for the same helper and identity.
 # Never scan for passphrase files or guess which one is current.
 mcp_registration() {
-    local host=$1 dir=${PI_CODING_AGENT_DIR:-"$HOME/.pi/agent"} node=node
+    local host=$1 dir=${PI_CODING_AGENT_DIR:-"$HOME/.pi/agent"} node=node diagnostic
     if ! command -v node >/dev/null; then node="${XDG_DATA_HOME:-$HOME/.local/share}/pi-node/current/bin/node"; fi
     case "$dir" in
         '~') dir=$HOME ;;
@@ -204,50 +217,59 @@ mcp_registration() {
     if [[ $host == pi ]]; then
         if [[ ! -e $dir/mcp.json && ! -L $dir/mcp.json ]]; then printf 'absent'; return; fi
         [[ -f $dir/mcp.json && ! -L $dir/mcp.json ]] || return 1
-    elif ! codex mcp get blobhound --json >/dev/null 2>&1; then
+    elif ! diagnostic=$(codex mcp get blobhound --json 2>&1 >/dev/null); then
+        # A malformed or inaccessible config must never authorize replacement.
+        [[ ${diagnostic##*$'\n'} == "Error: No MCP server named 'blobhound' found." ]] || return 1
         printf 'absent'
         return
     fi
-    # A missing JSON reader must never result in replacing an existing entry.
-    if ! command -v "$node" >/dev/null; then printf 'existing'; return; fi
+    if ! command -v "$node" >/dev/null; then
+        printf '      Node.js is needed to inspect this existing MCP configuration.\n' >&2
+        return 1
+    fi
     {
         if [[ $host == pi ]]; then cat "$dir/mcp.json"; else codex mcp get blobhound --json; fi
     } 2>/dev/null | "$node" -e '
         const fs = require("node:fs"), path = require("node:path");
-        const [host, helper, identity, dir] = process.argv.slice(1);
+        const [host, helper, identity, dir, s3] = process.argv.slice(1);
         const text = fs.readFileSync(0, "utf8").replace(/^\uFEFF/, "");
         function inspect() {
-            if (host === "codex" && !text) return "existing";
             const doc = JSON.parse(text);
             const entry = host === "pi" ? doc.mcpServers?.blobhound : doc;
             if (entry === undefined) return "absent";
             const t = host === "pi" ? entry : entry.transport;
-            if (entry.enabled === false || t?.command !== helper || t.cwd ||
+            if (entry.enabled === false || !t?.command || path.normalize(t.command) !== path.normalize(helper) || t.cwd ||
                 entry.disabled_tools?.length || entry.enabled_tools || entry.toolExposure ||
                 (entry.exposure && entry.exposure !== "direct" && entry.exposure !== "codemode")) return "existing";
             const args = JSON.stringify(t.args);
-            const mode = args === JSON.stringify(["mcp"]) ? "legacy" :
+            let mode = args === JSON.stringify(["mcp"]) ? "legacy" :
                 args === JSON.stringify(["mcp", "--workspace", "."]) ? "workspace" : "existing";
             const env = t.env || {};
             const config = process.platform === "darwin" ? path.join(process.env.HOME, "Library/Application Support")
                 : env.XDG_CONFIG_HOME || path.join(process.env.HOME, ".config");
-            if ((env.BLOBHOUND_IDENTITY || path.join(config, "blobhound/identity")) !== identity ||
+            const normalize = value => path.resolve(value);
+            if (normalize(env.BLOBHOUND_IDENTITY || path.join(config, "blobhound/identity")) !== normalize(identity) ||
                 t.env_vars?.length || Object.keys(env).some(k => !["DBUS_SESSION_BUS_ADDRESS","XDG_CONFIG_HOME",
-                    "BLOBHOUND_IDENTITY","BLOBHOUND_PASSPHRASE_FILE"].includes(k))) return "existing";
+                    "BLOBHOUND_IDENTITY","BLOBHOUND_PASSPHRASE_FILE","BLOBHOUND_STORAGE"].includes(k))) return "existing";
+            if (env.BLOBHOUND_STORAGE && env.BLOBHOUND_STORAGE !== (s3 === "true" ? "s3" : "hosted")) return "existing";
+            if (mode === "workspace" && s3 === "true" && !env.BLOBHOUND_STORAGE) mode = "storage";
             const file = env.BLOBHOUND_PASSPHRASE_FILE;
             if (!file || mode === "existing") return mode;
-            if (path.dirname(file) !== dir || !/^passphrase\.[A-Za-z0-9]{8}$/.test(path.basename(file))) return "existing";
-            if (!fs.existsSync(file)) return mode;
-            const stat = fs.lstatSync(file);
+            if (!path.isAbsolute(file) || file.split("/").includes("..") ||
+                normalize(path.dirname(file)) !== normalize(dir) ||
+                !/^passphrase\.[A-Za-z0-9]{8}$/.test(path.basename(file))) return "existing";
+            let stat;
+            try { stat = fs.lstatSync(file); }
+            catch (error) { if (error.code === "ENOENT") return mode; throw error; }
             if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077)) return "existing";
             return mode+"|"+file;
         }
         process.stdout.write(inspect());
-    ' -- "$host" "$helper" "$identity" "$HOME/.local/state/blobhound" 2>/dev/null
+    ' -- "$host" "$helper" "$identity" "$HOME/.local/state/blobhound" "$s3" 2>/dev/null
 }
 
 configure_mcp() {
-    local host=$1 label=$2 requested=$3 var args registration mode other
+    local host=$1 label=$2 requested=$3 var args registration mode other prompt candidate
     local passfile=${BLOBHOUND_PASSPHRASE_FILE:-}
     if ! registration=$(mcp_registration "$host"); then
         printf '      Cannot safely read %s MCP settings. Leaving them unchanged.\n' "$label" >&2
@@ -255,30 +277,47 @@ configure_mcp() {
         return 0
     fi
     mode=${registration%%|*}
-    if [[ $mode == existing || ( $mode == workspace && $saved_passphrase == false ) ]]; then
+    if [[ $mode == existing ]]; then
         printf '      Keeping your existing blobhound MCP configuration in %s.\n' "$label"
+        if $s3; then printf '      Check that this custom registration selects S3 before using it.\n'; fi
         return
     fi
-    if [[ $keys == existing && -z $passfile && -f $identity && ! -L $identity ]] &&
-        grep -q '^age-encryption.org/v1$' "$identity"; then
-        if [[ $registration != *'|'* ]]; then
+    if [[ -z $passfile && -f $identity && ! -L $identity ]] &&
+        grep -q '^age-encryption\.org/v1$' "$identity"; then
+        # An older registration cannot unlock a newly created identity.
+        candidate=$registration
+        if [[ $keys == existing && $candidate != *'|'* ]]; then
             if [[ $host == pi ]]; then other=codex; else other=pi; fi
-            registration=$(mcp_registration "$other") || registration=absent
+            candidate=$(mcp_registration "$other" 2>/dev/null) || candidate=absent
         fi
-        if [[ $registration != *'|'* ]]; then
-            printf '      %s needs the private passphrase file for this identity. Set BLOBHOUND_PASSPHRASE_FILE and rerun setup.\n' "$label" >&2
+        if [[ $keys != existing || $candidate != *'|'* ]]; then
+            printf '      %s MCP setup skipped. This encrypted identity requires a private BLOBHOUND_PASSPHRASE_FILE.\n' "$label" >&2
+            printf '      You can still use the CLI with your passphrase in a terminal.\n' >&2
             if $requested; then exit 1; fi
             return 0
         fi
-        passfile=${registration#*|}
+        passfile=${candidate#*|}
         printf '      %s can reuse your private passphrase file. Only the path goes into settings.\n' "$label"
+    fi
+    if [[ $mode == workspace && $saved_passphrase == false && ( -z $passfile || $registration == "workspace|$passfile" ) ]]; then
+        printf '      Keeping your existing blobhound MCP configuration in %s.\n' "$label"
+        return 0
     fi
     printf '\n      %s can search your storage, upload and update project files, and download new files.\n' "$label"
     printf '      The helper uses the folder where the agent starts it. Deletion requires confirmation.\n'
     if [[ $mode != absent ]]; then
+        if ! $interactive; then
+            fail "Existing $label MCP entry unchanged. Rerun setup in a terminal to approve the update."
+        fi
+        case "$mode" in
+            legacy) prompt="Upgrade blobhound MCP in $label to enable file tools?" ;;
+            storage) prompt="Update blobhound MCP in $label to use S3 storage?" ;;
+            workspace) prompt="Update the private passphrase file path for blobhound MCP in $label?" ;;
+        esac
         printf '      Replacing the existing blobhound entry resets its custom settings.\n'
-        if ! confirm "Upgrade blobhound MCP in $label to enable file tools?"; then
+        if ! confirm "$prompt"; then
             printf '      %s settings unchanged.\n' "$label"
+            if [[ $mode == storage ]]; then printf '      This registration may still use hosted storage.\n' >&2; fi
             return 0
         fi
     elif ! $requested; then
@@ -286,6 +325,9 @@ configure_mcp() {
     fi
     args=(mcp add blobhound)
     if [[ $host == pi ]]; then args+=(--exposure direct); fi
+    # Pin the backend even if the host filters the S3 environment. The
+    # helper must fail on missing credentials instead of using hosted storage.
+    if $s3; then args+=(--env BLOBHOUND_STORAGE=s3); fi
     local BLOBHOUND_PASSPHRASE_FILE=$passfile
     for var in DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME BLOBHOUND_IDENTITY BLOBHOUND_PASSPHRASE_FILE; do
         [[ -n ${!var:-} ]] || continue
@@ -349,17 +391,16 @@ elif $interactive; then
     fi
 fi
 
-if $codex_mcp || { $interactive && $offer_codex && [[ $keys == created || $keys == existing ]] && command -v codex >/dev/null; }; then
-    configure_mcp codex Codex "$codex_mcp"
-fi
-if $pi_mcp || { $interactive && $offer_pi && [[ $keys == created || $keys == existing ]] && command -v pi >/dev/null; }; then
-    configure_mcp pi Pi "$pi_mcp"
-fi
-
 s3=false
 if [[ ${BLOBHOUND_STORAGE:-} == s3 || ( -z ${BLOBHOUND_STORAGE:-} &&
       -n ${BLOBHOUND_S3_ENDPOINT:-}${BLOBHOUND_S3_BUCKET:-}${BLOBHOUND_S3_STYLE:-} ) ]]; then
     s3=true
+fi
+if $request_codex || { $interactive && $offer_codex && [[ $keys == created || $keys == existing ]] && command -v codex >/dev/null; }; then
+    configure_mcp codex Codex "$request_codex"
+fi
+if $request_pi || { $interactive && $offer_pi && [[ $keys == created || $keys == existing ]] && command -v pi >/dev/null; }; then
+    configure_mcp pi Pi "$request_pi"
 fi
 verified=false
 if [[ $keys == created ]] && ! $s3 && confirm 'Verify your email now for free hosted storage?'; then
@@ -391,6 +432,11 @@ esac
 if $s3; then
     printf '\n  🪣  %s2. Your S3-compatible bucket%s\n' "$bold" "$reset"
     printf '      Keep your bucket settings in your agent’s environment.\n'
+    if $codex_mcp; then
+        printf '      In Codex, forward these names under [mcp_servers.blobhound] in config.toml.\n'
+        printf '      env_vars = ["BLOBHOUND_S3_ENDPOINT", "BLOBHOUND_S3_BUCKET", "BLOBHOUND_S3_STYLE", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"]\n'
+        printf '      Keep credential values out of config.toml. Missing S3 settings will stop file operations.\n'
+    fi
     printf '      No email verification needed. Your bucket’s retention rules apply.\n'
 elif $verified; then
     printf '\n  ☁️  %s2. Hosted storage is ready%s\n' "$bold" "$reset"

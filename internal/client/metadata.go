@@ -12,18 +12,18 @@ import (
 // Fields are stored inside authenticated metadata. A reader can use the same
 // fields as exact constraints without disclosing their values to the service.
 type Fields struct {
-	Project  string   `json:"project,omitempty"`
-	Kind     string   `json:"kind,omitempty"`
-	Period   string   `json:"period,omitempty"`
-	FileDate string   `json:"file_date,omitempty"`
-	Tags     []string `json:"tags,omitempty"`
-	Source   string   `json:"source,omitempty"`
+	Project  string   `json:"project,omitempty" jsonschema:"Project name or slug."`
+	Kind     string   `json:"kind,omitempty" jsonschema:"Document type (report, dataset, invoice, receipt, contract, proposal, notes, plan, spec, code, design, presentation, media or other)."`
+	Period   string   `json:"period,omitempty" jsonschema:"Year, quarter or month (YYYY, YYYY-Q1 to YYYY-Q4 or YYYY-MM)."`
+	FileDate string   `json:"file_date,omitempty" jsonschema:"Document date (YYYY-MM-DD)."`
+	Tags     []string `json:"tags,omitempty" jsonschema:"Topics or entities. A search requires all supplied tags."`
+	Source   string   `json:"source,omitempty" jsonschema:"Source conversation ID or URL."`
 }
 
 type Metadata struct {
 	Fields
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
+	Name        string `json:"name,omitempty" jsonschema:"Stored filename. Defaults to the local basename on upload."`
+	Description string `json:"description,omitempty" jsonschema:"What the file contains and why it matters."`
 }
 
 var Kinds = []string{"report", "dataset", "invoice", "receipt", "contract", "proposal", "notes", "plan", "spec", "code", "design", "presentation", "media", "other"}

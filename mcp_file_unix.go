@@ -7,6 +7,8 @@ import (
 	"syscall"
 )
 
+const supportsMCPUploads = true
+
 func openRegularFile(dir *os.Root, base string, before os.FileInfo) (*os.File, error) {
 	// A FIFO substituted after Lstat must not hang the server, and hard links
 	// to files outside the workspace must not grant read access.

@@ -18,13 +18,13 @@ import (
 // All text, filters and similarity calculations stay on the device.
 type SearchOptions struct {
 	Fields
-	Query       string `json:"query,omitempty"`
-	Format      string `json:"format,omitempty"`
-	FileFrom    string `json:"file_from,omitempty"`
-	FileTo      string `json:"file_to,omitempty"`
-	SavedSince  string `json:"saved_since,omitempty"`
-	SavedBefore string `json:"saved_before,omitempty"`
-	KeywordOnly bool   `json:"keyword_only,omitempty"`
+	Query       string `json:"query,omitempty" jsonschema:"Search filenames, descriptions and tags. Omit when filtering only."`
+	Format      string `json:"format,omitempty" jsonschema:"Filename extension, for example pdf."`
+	FileFrom    string `json:"file_from,omitempty" jsonschema:"Earliest document date, inclusive (YYYY-MM-DD)."`
+	FileTo      string `json:"file_to,omitempty" jsonschema:"Latest document date, inclusive (YYYY-MM-DD)."`
+	SavedSince  string `json:"saved_since,omitempty" jsonschema:"Inclusive UTC save date or RFC3339 timestamp."`
+	SavedBefore string `json:"saved_before,omitempty" jsonschema:"Exclusive UTC save date or RFC3339 timestamp."`
+	KeywordOnly bool   `json:"keyword_only,omitempty" jsonschema:"Skip semantic matching and use literal keywords."`
 	Limit       int    `json:"limit,omitempty"`
 }
 

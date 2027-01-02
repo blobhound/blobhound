@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"blobhound/internal/client"
 	"blobhound/internal/testapi"
@@ -106,6 +107,11 @@ func TestMCPList(t *testing.T) {
 
 func fileSession(t *testing.T, workspace string, options *mcp.ClientOptions) *mcp.ClientSession {
 	t.Helper()
+	return fileSessionVersion(t, workspace, options, "")
+}
+
+func fileSessionVersion(t *testing.T, workspace string, options *mcp.ClientOptions, protocol string) *mcp.ClientSession {
+	t.Helper()
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +124,7 @@ func fileSession(t *testing.T, workspace string, options *mcp.ClientOptions) *mc
 	}
 	t.Cleanup(func() { _ = server.Close() })
 	host := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, options)
-	session, err := host.Connect(t.Context(), clientSide, nil)
+	session, err := host.Connect(t.Context(), clientSide, &mcp.ClientSessionOptions{ProtocolVersion: protocol})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +133,9 @@ func fileSession(t *testing.T, workspace string, options *mcp.ClientOptions) *mc
 }
 
 func TestMCPFiles(t *testing.T) {
+	if !supportsMCPUploads {
+		t.Skip("requires local uploads")
+	}
 	keyring.MockInit()
 	t.Cleanup(keyring.MockRestore)
 	dir := t.TempDir()
@@ -229,6 +238,8 @@ func TestMCPFiles(t *testing.T) {
 		t.Fatal("ignored filter")
 	}
 	call("search", map[string]any{}, true, nil)
+	call("search", map[string]any{"query": "flight", "limit": 0}, true, nil)
+	call("search", map[string]any{"query": "flight", "limit": 101}, true, nil)
 	call("update", map[string]any{"path": "second.txt", "id": ""}, true, nil)
 	call("update", map[string]any{"path": "second.txt", "id": original.ID}, false, &updated)
 	if updated.Version != 2 || updated.PreviousID != original.ID || updated.Name != original.Name || updated.Project != "Atlas" {
@@ -236,6 +247,7 @@ func TestMCPFiles(t *testing.T) {
 	}
 	call("update", map[string]any{"path": "second.txt", "id": original.ID}, true, nil)
 	call("versions", map[string]any{"id": original.ID, "limit": -1}, true, nil)
+	call("versions", map[string]any{"id": original.ID, "after": "bad"}, true, nil)
 	call("versions", map[string]any{"id": "invalid"}, true, nil)
 	call("versions", map[string]any{"id": original.ID, "limit": 1}, false, &page)
 	if len(page.Items) != 1 || page.Next != updated.ID || page.Items[0].ID != updated.ID {
@@ -286,6 +298,12 @@ func TestMCPFiles(t *testing.T) {
 	if result, err := other.CallTool(ctx, &mcp.CallToolParams{Name: "delete", Arguments: del}); err != nil || !result.IsError {
 		t.Fatal("deletion without confirmation support")
 	}
+	urlOnly := fileSession(t, dir, &mcp.ClientOptions{Capabilities: &mcp.ClientCapabilities{
+		Elicitation: &mcp.ElicitationCapabilities{URL: &mcp.URLElicitationCapabilities{}},
+	}})
+	if r, err := urlOnly.CallTool(ctx, &mcp.CallToolParams{Name: "delete", Arguments: del}); err != nil || !r.IsError {
+		t.Fatal("accepted URL-only confirmation")
+	}
 	call("inspect", del, false, nil)
 	// Even a trusted client must present the challenge for this exact version.
 	manual := fileSession(t, dir, &mcp.ClientOptions{
@@ -321,6 +339,79 @@ func TestMCPFiles(t *testing.T) {
 	if len(remaining.Items) != 1 || remaining.Items[0].ID != original.ID {
 		t.Fatal("did not promote previous version")
 	}
+	// A successful response is also single use. Verify rejection happens
+	// before unlocking by making the identity unavailable on the replay.
+	params := &mcp.CallToolParams{Name: "delete", Arguments: map[string]string{"id": original.ID}}
+	challenge, err = manual.CallTool(ctx, params)
+	if err != nil || !challenge.NeedsInput() || len(challenge.InputRequests) != 1 {
+		t.Fatalf("missing confirmation: %v", err)
+	}
+	for key := range challenge.InputRequests {
+		params.InputResponses = mcp.InputResponseMap{key: &mcp.ElicitResult{Action: "accept", Content: map[string]any{"delete": true}}}
+	}
+	if r, err := manual.CallTool(ctx, params); err != nil || r.IsError || r.NeedsInput() {
+		t.Fatalf("valid confirmation failed: %+v %v", r, err)
+	}
+	t.Setenv("BLOBHOUND_IDENTITY", filepath.Join(dir, "missing"))
+	if r, err := manual.CallTool(ctx, params); err != nil || !r.IsError || r.Content[0].(*mcp.TextContent).Text != "deletion was not confirmed" {
+		t.Fatalf("replay reached the identity or storage: %+v %v", r, err)
+	}
+}
+
+func TestExpiredDeleteApproval(t *testing.T) {
+	ss := new(mcp.ServerSession)
+	f := fileTools{pending: deleteApproval{ss, "version", "request", time.Now().Add(-time.Second)}}
+	req := &mcp.CallToolRequest{Session: ss, Params: &mcp.CallToolParamsRaw{InputResponses: mcp.InputResponseMap{
+		"request": &mcp.ElicitResult{Action: "accept", Content: map[string]any{"delete": true}},
+	}}}
+	if f.consumeApproval(req, "version") || f.pending != (deleteApproval{}) {
+		t.Fatal("expired approval was accepted or retained")
+	}
+}
+
+func TestLegacyMCPDelete(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockRestore)
+	dir := t.TempDir()
+	t.Setenv("BLOBHOUND_IDENTITY", filepath.Join(dir, "identity"))
+	t.Setenv("BLOBHOUND_IDENTITY_MODE", "keyring")
+	t.Setenv("BLOBHOUND_STORAGE", "hosted")
+	t.Setenv("BLOBHOUND_URL", testapi.New(t))
+	t.Setenv("BLOBHOUND_ALLOW_LOOPBACK_HTTP", "1")
+	t.Setenv("DO_NOT_TRACK", "1")
+	cliOutput(t, "init")
+	file := filepath.Join(dir, "report.txt")
+	if err := os.WriteFile(file, []byte("example"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, protocol := range []string{"2025-06-18", "2025-11-25"} {
+		t.Run(protocol, func(t *testing.T) {
+			var item client.Item
+			if err := json.Unmarshal([]byte(cliOutput(t, "put", file)), &item); err != nil {
+				t.Fatal(err)
+			}
+			var prompts int
+			host := fileSessionVersion(t, dir, &mcp.ClientOptions{ElicitationHandler: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				if !strings.Contains(req.Params.Message, item.ID) {
+					return nil, errors.New("unexpected version")
+				}
+				prompts++
+				if prompts == 1 {
+					return &mcp.ElicitResult{Action: "cancel"}, nil
+				}
+				return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"delete": true}}, nil
+			}}, protocol)
+			for _, reject := range []bool{true, false} {
+				r, err := host.CallTool(t.Context(), &mcp.CallToolParams{Name: "delete", Arguments: map[string]string{"id": item.ID}})
+				if err != nil || r.IsError != reject || r.NeedsInput() {
+					t.Fatalf("delete: %+v %v", r, err)
+				}
+			}
+			if prompts != 2 {
+				t.Fatalf("got %d confirmation requests", prompts)
+			}
+		})
+	}
 }
 
 func TestMCPWorkspaceBounds(t *testing.T) {
@@ -342,5 +433,54 @@ func TestMCPWorkspaceBounds(t *testing.T) {
 	}
 	if err := run(t.Context(), []string{"mcp", "--workspace", filepath.Join(home, "missing")}); err == nil {
 		t.Fatal("started with a missing workspace")
+	}
+}
+
+func TestMCPDirectoryPinning(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", filepath.Join(dir, "home"))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	f := fileTools{root: root}
+	if err := root.Mkdir("home", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.parent("upload.txt"); err == nil {
+		t.Fatal("allowed ancestor of home directory")
+	}
+	t.Setenv("HOME", t.TempDir())
+	if err := root.MkdirAll("visible/child", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Mkdir(".hidden", 0700); err != nil {
+		t.Fatal(err)
+	}
+	pinned, base, err := f.parent("visible/child/output.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pinned.Close() }()
+	before, err := root.Lstat("visible")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Rename("visible", "original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink(".hidden", "visible"); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := openCheckedDirectory(root, "visible", before); err == nil {
+		_ = opened.Close()
+		t.Fatal("replacement directory accepted")
+	}
+	if err := writeNewFile(pinned, base, strings.NewReader("test")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Stat("original/child/output.txt"); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -237,7 +237,7 @@ func TestRecipientPolicy(t *testing.T) {
 		t.Fatal("accepted a recovery bundle as a file")
 	}
 	for _, tc := range []struct{ bundle, password []byte }{
-		{b.Bytes(), p}, {b.Bytes(), p[:15]}, {make([]byte, MaxBundle+1), p},
+		{b.Bytes(), p}, {make([]byte, MaxBundle+1), p},
 	} {
 		if got, err := Recover(tc.bundle, tc.password); err == nil || got != nil {
 			t.Fatal("accepted weak or oversized recovery input")

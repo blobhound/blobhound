@@ -88,7 +88,10 @@ HOME="$work/selected" "$installer" --agent pi --agent codex --skills-dir "$work/
 #!/usr/bin/env bash
 set -eu
 case "$*" in
-    'mcp get blobhound --json') test -f "$HOME/registered" ;;
+    'mcp get blobhound --json')
+        if [[ -n ${GET_ERROR:-} ]]; then echo "$GET_ERROR" >&2; exit 1; fi
+        if [[ ! -f $HOME/registered ]]; then echo "Error: No MCP server named 'blobhound' found." >&2; exit 1; fi
+        printf '{"enabled":true,"transport":{"command":"%s/.local/share/blobhound/scripts/blobhound","args":["mcp","--workspace","."]}}\n' "$HOME" ;;
     'mcp add blobhound '*) set -C; printf '%s\n' "$@" > "$HOME/registered" ;;
     *) exit 1 ;;
 esac
@@ -100,6 +103,9 @@ SH
     [[ ! -e $HOME/registered && ! -e $HOME/.local ]]
     "$installer" --agent codex </dev/null > log
     [[ ! -e $HOME/registered ]]
+    if GET_ERROR='Invalid config.toml' "$installer" --codex-mcp </dev/null > log 2>&1; then exit 1; fi
+    grep -q 'Cannot safely read Codex' log
+    [[ ! -e $HOME/registered ]]
     "$installer" --codex-mcp </dev/null > log
     helper="$HOME/.local/share/blobhound/scripts/blobhound"
     [[ -x $helper && $HOME/.agents/skills/blobhound/scripts/blobhound -ef $helper ]]
@@ -108,6 +114,25 @@ SH
     cmp expected "$HOME/registered"
     "$installer" --codex-mcp </dev/null > log
     grep -q 'Keeping your existing blobhound MCP' log
+    # Standalone Codex users may have no JSON reader on PATH.
+    mkdir "$work/no-node"
+    for tool in bash dirname mkdir mktemp readlink install mv rm; do
+        ln -s "$(command -v "$tool")" "$work/no-node/$tool"
+    done
+    if PATH="$work/no-node:$work/codex-bin" XDG_DATA_HOME="$HOME/.local/share" \
+        "$installer" --codex-mcp </dev/null > log 2>&1; then exit 1; fi
+    grep -q 'Node.js is needed' log
+    cmp expected "$HOME/registered"
+    if BLOBHOUND_STORAGE=s3 "$installer" --codex-mcp </dev/null > log 2>&1; then exit 1; fi
+    grep -q 'approve the update' log
+    if grep -q 'Codex starts enabled' log; then exit 1; fi
+    cmp expected "$HOME/registered"
+    mv "$HOME/registered" "$HOME/previous"
+    AWS_SECRET_ACCESS_KEY=never-persist AWS_SESSION_TOKEN=never-persist BLOBHOUND_S3_BUCKET=example \
+        "$installer" --codex-mcp </dev/null > log
+    grep -Fxq 'BLOBHOUND_STORAGE=s3' "$HOME/registered"
+    grep -Fq 'env_vars = [' log
+    if grep -q 'never-persist' log "$HOME/registered"; then exit 1; fi
     [[ ! -e $HOME/.claude && ! -e $HOME/.gemini ]]
 )
 
@@ -138,6 +163,10 @@ SH
     printf '%s\n' '{"mcpServers":{"blobhound":{"enabled":false,"command":"custom"}}}' > "$PI_CODING_AGENT_DIR/mcp.json"
     "$installer" --pi-mcp </dev/null > log
     grep -q 'Keeping your existing blobhound MCP configuration in Pi' log
+    printf '{invalid' > "$PI_CODING_AGENT_DIR/mcp.json"
+    if "$installer" --pi-mcp </dev/null > log 2>&1; then exit 1; fi
+    grep -q 'Cannot safely read Pi' log
+    grep -Fxq '{invalid' "$PI_CODING_AGENT_DIR/mcp.json"
 )
 
 # Run the piped release script in a real terminal, with a local archive and
@@ -163,6 +192,14 @@ SH
     }
     export TERM=xterm-256color
     unset NO_COLOR
+    # A passphrase entered for manual file mode is unavailable to an MCP process.
+    (
+        unset BLOBHOUND_PASSPHRASE_FILE
+        export BLOBHOUND_IDENTITY="$work/prompt-only"
+        printf 'y\ninteractive-test\ninteractive-test\nn\n' | run_install > log
+        grep -q 'Codex MCP setup skipped' log
+        [[ -f $BLOBHOUND_IDENTITY && ! -e $HOME/registered ]]
+    )
     printf '\n' | run_install > log
     grep -Fq $'\033[1;36m' log
     grep -Fq 'Run init now? [y/N]' log
@@ -193,11 +230,38 @@ SH
     if [[ $OSTYPE == linux* ]]; then
         unset BLOBHOUND_IDENTITY BLOBHOUND_IDENTITY_MODE BLOBHOUND_PASSPHRASE_FILE
         export DBUS_SESSION_BUS_ADDRESS="unix:path=$work/no-bus"
+        # Interrupt the installer precisely after it saves the private file,
+        # before init commits an identity. No user credentials are involved.
+        (
+            export HOME="$work/interrupted" XDG_CONFIG_HOME="$work/interrupted/.config"
+            mkdir "$HOME"
+            cp -R "$name" interrupted-bundle
+            cat > interrupted-bundle/blobhound <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+    --version) echo 'blobhound version 0.0.0' ;;
+    init)
+        [[ -n ${BLOBHOUND_PASSPHRASE_FILE:-} && -s $BLOBHOUND_PASSPHRASE_FILE ]] || exit 1
+        touch "$HOME/passfile-created"
+        kill -TERM "$PPID"
+        exit 143 ;;
+esac
+SH
+            if printf 'y\ny\nexample\nexample\n' | SHELL=/bin/bash script -qec \
+                './interrupted-bundle/install.sh --agent claude' /dev/null > log; then exit 1; fi
+            [[ -f $HOME/passfile-created && -z $(ls -A "$HOME/.local/state/blobhound") ]]
+        )
         printf 'y\nn\n' | run_install > log
         grep -q 'OS keyring unavailable.*D-Bus' log
         grep -Fq 'https://blobhound.ai/guide#keyring-access' log
         grep -Fq "BLOBHOUND_IDENTITY_MODE=file $command_path init" log
         [[ ! -e $XDG_CONFIG_HOME/blobhound/identity ]]
+        mkdir -p "$HOME/.local/state" "$work/other-state"
+        ln -s "$work/other-state" "$HOME/.local/state/blobhound"
+        printf 'y\n' | run_install > log
+        grep -q 'symlinked state directory' log
+        [[ -z $(ls -A "$work/other-state") ]]
+        unlink "$HOME/.local/state/blobhound"
 
         # File setup retries empty and mismatched input and accepts a short match.
         printf 'y\ny\n\nshort\nwrong\nshort\nshort\ny\nn\n' | run_install > log
@@ -236,6 +300,9 @@ SH
         if grep -q 'short' "$HOME/pi-registration"; then exit 1; fi
 
         # Updating an existing list-only registration needs explicit consent.
+        if "$installer" --codex-mcp </dev/null > log 2>&1; then exit 1; fi
+        grep -q 'approve the update' log
+        [[ ! -e $HOME/upgrade ]]
         printf 'n\n' | run_install > log
         grep -q 'Upgrade blobhound MCP in Codex' log
         [[ ! -e $HOME/upgrade ]]
