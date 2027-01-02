@@ -44,7 +44,7 @@ On **macOS or Linux**, run this command in your terminal. One install covers all
 curl -fsSL https://blobhound.ai/install.sh | bash
 ```
 
-[View the installer](https://blobhound.ai/install.sh) · [Read the blobhound guide](https://blobhound.ai/guide)
+[View the installer](https://blobhound.ai/install.sh) · [Read the blobhound guide](https://blobhound.ai/guide) · [Changelog](CHANGELOG.md)
 
 ### Create or restore your keys
 

@@ -1,7 +1,7 @@
 BINARY := blobhound
 include go.mk
 
-.PHONY: coverage bundle release cli-test test-install demo fuzz integration interop
+.PHONY: coverage bundle release cli-test test-install test-release-notes demo fuzz integration interop
 BLOBHOUND_TEST_API_DIR ?= ../api
 
 # Measure the packages linked into the CLI. Test fixtures are separate.
@@ -23,6 +23,11 @@ cli-test:
 
 test-install: bundle cli-test
 	bash scripts/test-install.sh
+
+check: test-release-notes
+
+test-release-notes:
+	bash scripts/test-release-notes.sh
 
 demo: build cli-test
 	BLOBHOUND_RUN_E2E=1 ./dist/cli.test -test.v -test.run '^TestCLIRoundTrip$$'

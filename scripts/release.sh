@@ -16,6 +16,7 @@ if [[ ! $tag =~ $version_pattern ||
     exit 1
 fi
 [[ $(tar --version) == *"GNU tar"* ]] || { echo 'Use GNU tar for releases.' >&2; exit 1; }
+bash scripts/release-notes.sh "$tag"
 work=$(mktemp -d dist/.release.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 bash scripts/bundles.sh "$work"
@@ -29,3 +30,5 @@ bash scripts/bundles.sh "$work"
 )
 mkdir -p dist/release
 mv "$work"/* dist/release/
+printf 'Website changelog saved to dist/notes/%s.md\n' "$tag"
+printf 'gh release create %s --repo blobhound/blobhound --draft --verify-tag --title "blobhound %s" --notes-file dist/notes/%s.github.md dist/release/*\n' "$tag" "${tag#v}" "$tag"
